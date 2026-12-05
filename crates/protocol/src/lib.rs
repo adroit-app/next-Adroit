@@ -3,3 +3,4 @@
 //! blob streams. ACP and MCP stay JSON and are never typed here.
 
 pub mod session;
+pub mod sessions;

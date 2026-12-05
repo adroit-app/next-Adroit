@@ -1,0 +1,128 @@
+//! The `sessions` stream: the sessions a machine runs, and starting one.
+//!
+//! A client opens the stream for one request, and the server answers once
+//! and ends it.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SessionsRequest {
+    /// Every session the machine has, running or not.
+    List,
+    /// Starts a session of `agent`, one of the agents the machine's settings
+    /// name, working in `cwd`, an absolute path on the machine.
+    Start { cwd: String, agent: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SessionsReply {
+    Sessions {
+        sessions: Vec<Session>,
+    },
+    Started {
+        session: Session,
+    },
+    /// The request was not carried out, and why, in words for the user.
+    Refused {
+        reason: String,
+    },
+}
+
+/// A session as the machine keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// What its `session/<id>` stream is named by.
+    pub id: String,
+    /// The directory it works in.
+    pub cwd: String,
+    /// The name of the agent it runs, as the machine's settings give it.
+    pub agent: String,
+    /// When it started, in milliseconds since the Unix epoch.
+    pub started: u64,
+    /// Whether its session host is running, so its stream can be opened.
+    pub running: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn round_trip_request(request: SessionsRequest, wire: Value) {
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SessionsRequest>(wire).unwrap(),
+            request
+        );
+    }
+
+    fn round_trip_reply(reply: SessionsReply, wire: Value) {
+        assert_eq!(serde_json::to_value(&reply).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SessionsReply>(wire).unwrap(),
+            reply
+        );
+    }
+
+    fn session() -> (Session, Value) {
+        (
+            Session {
+                id: "s1".into(),
+                cwd: "/src/adroit".into(),
+                agent: "claude".into(),
+                started: 1_700_000_000_000,
+                running: true,
+            },
+            json!({"id": "s1", "cwd": "/src/adroit", "agent": "claude", "started": 1_700_000_000_000u64, "running": true}),
+        )
+    }
+
+    #[test]
+    fn listing_asks_for_nothing_more() {
+        round_trip_request(SessionsRequest::List, json!({"op": "list"}));
+    }
+
+    #[test]
+    fn starting_names_the_workspace_and_the_agent() {
+        round_trip_request(
+            SessionsRequest::Start {
+                cwd: "/src/adroit".into(),
+                agent: "claude".into(),
+            },
+            json!({"op": "start", "cwd": "/src/adroit", "agent": "claude"}),
+        );
+    }
+
+    #[test]
+    fn the_list_carries_each_session() {
+        let (session, wire) = session();
+        round_trip_reply(
+            SessionsReply::Sessions {
+                sessions: vec![session],
+            },
+            json!({"op": "sessions", "sessions": [wire]}),
+        );
+    }
+
+    #[test]
+    fn a_started_session_is_named_back() {
+        let (session, wire) = session();
+        round_trip_reply(
+            SessionsReply::Started { session },
+            json!({"op": "started", "session": wire}),
+        );
+    }
+
+    #[test]
+    fn a_refusal_says_why() {
+        round_trip_reply(
+            SessionsReply::Refused {
+                reason: "no agent named x".into(),
+            },
+            json!({"op": "refused", "reason": "no agent named x"}),
+        );
+    }
+}
