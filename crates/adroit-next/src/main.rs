@@ -55,6 +55,14 @@ enum Command {
         /// Admit only this user's clients on the local socket.
         #[arg(long, conflicts_with = "listen")]
         no_listen: bool,
+        /// Where paired browsers link over WebSocket. On this machine only by
+        /// default: a browser elsewhere reaches it through `tailscale serve`,
+        /// which gives the page the HTTPS it needs.
+        #[arg(long, default_value = "127.0.0.1:7414")]
+        listen_web: SocketAddr,
+        /// Admit no browser.
+        #[arg(long, conflicts_with = "listen_web")]
+        no_listen_web: bool,
     },
     /// Pair a device: accept its request and type the code it shows.
     Pair {
@@ -121,6 +129,8 @@ fn run(command: Command) -> Result<(), String> {
             settings,
             listen,
             no_listen,
+            listen_web,
+            no_listen_web,
         } => {
             let state = state.resolve()?;
             let settings = settings
@@ -135,20 +145,23 @@ fn run(command: Command) -> Result<(), String> {
             // Session hosts are this same program, so a host always speaks
             // the envelope of the server that started it.
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let tcp = if no_listen {
-                None
-            } else {
-                Some(
-                    std::net::TcpListener::bind(listen)
-                        .map_err(|e| format!("cannot listen on {listen}: {e}"))?,
-                )
+            let bind = |address: SocketAddr, off: bool| {
+                (!off)
+                    .then(|| {
+                        std::net::TcpListener::bind(address)
+                            .map_err(|e| format!("cannot listen on {address}: {e}"))
+                    })
+                    .transpose()
             };
+            let tcp = bind(listen, no_listen)?;
+            let web = bind(listen_web, no_listen_web)?;
             runtime
                 .block_on(adroit_server::serve::serve(adroit_server::serve::Config {
                     state,
                     host: vec![exe.display().to_string(), "session-host".into()],
                     agents: settings.agents,
                     tcp,
+                    web,
                 }))
                 .map_err(|e| e.to_string())
         }

@@ -42,6 +42,7 @@ fn config(state: &Path) -> Config {
         host: vec![],
         agents: Default::default(),
         tcp: None,
+        web: None,
     }
 }
 

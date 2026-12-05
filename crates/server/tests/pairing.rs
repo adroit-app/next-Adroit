@@ -13,19 +13,26 @@ use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
 use adroit_server::serve::{Config, serve};
 use tokio::net::{TcpStream, UnixStream};
 
-/// A server listening on the local socket and on a TCP port of its own.
+/// A server listening on the local socket, and on a TCP port and a
+/// WebSocket port of its own.
 async fn start(state: &Path) -> SocketAddr {
+    start_with_web(state).await.0
+}
+
+async fn start_with_web(state: &Path) -> (SocketAddr, SocketAddr) {
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = tcp.local_addr().unwrap();
+    let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addresses = (tcp.local_addr().unwrap(), web.local_addr().unwrap());
     tokio::spawn(serve(Config {
         state: state.to_path_buf(),
         host: vec![],
         agents: Default::default(),
         tcp: Some(tcp),
+        web: Some(web),
     }));
     for _ in 0..250 {
         if state.join(local::SOCKET_FILE).exists() {
-            return address;
+            return addresses;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -242,4 +249,58 @@ async fn with_pairing_closed_a_device_is_told_so() {
     let paired = ask_to_pair(address, Identity::generate(), PairingCode::generate());
 
     assert!(matches!(paired.await.unwrap(), Err(PairError::Closed)));
+}
+
+async fn link_over_web_socket(
+    address: SocketAddr,
+    device: &Identity,
+    server: adroit_link::Fingerprint,
+) -> Result<Connection, Error> {
+    let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+        .await
+        .unwrap();
+    let (read, write) = adroit_link::web_socket(socket);
+    connect(read, write, device, server).await
+}
+
+#[tokio::test]
+async fn a_paired_device_links_over_a_web_socket_as_a_browser_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (address, web) = start_with_web(&state).await;
+    let server = local::server_in(&state).unwrap();
+    let operator = operator(&state).await;
+    let device = Identity::generate();
+    let code = PairingCode::generate();
+    pairing(&operator, PairingRequest::Open { seconds: 60 }).await;
+    let paired = ask_to_pair(address, device.clone(), code.clone());
+    let id = waiting(&operator).await;
+    pairing(
+        &operator,
+        PairingRequest::Approve {
+            id,
+            code: code.to_string(),
+        },
+    )
+    .await;
+    paired.await.unwrap().unwrap();
+
+    let linked = link_over_web_socket(web, &device, server).await.unwrap();
+
+    let list: SessionsReply = ask(&linked, "sessions", SessionsRequest::List)
+        .await
+        .unwrap();
+    assert_eq!(list, SessionsReply::Sessions { sessions: vec![] });
+}
+
+#[tokio::test]
+async fn a_device_that_has_not_paired_is_refused_over_a_web_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (_, web) = start_with_web(&state).await;
+    let server = local::server_in(&state).unwrap();
+
+    let linked = link_over_web_socket(web, &Identity::generate(), server).await;
+
+    assert!(matches!(linked, Err(Error::Refused(_))));
 }

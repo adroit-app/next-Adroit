@@ -45,9 +45,16 @@ async fn the_user_pairs_a_device_by_typing_the_code_it_shows() {
         .port();
     let listen = format!("127.0.0.1:{port}");
     let _server = Running(
-        command(&["serve", "--state", state_arg, "--listen", &listen])
-            .spawn()
-            .unwrap(),
+        command(&[
+            "serve",
+            "--state",
+            state_arg,
+            "--listen",
+            &listen,
+            "--no-listen-web",
+        ])
+        .spawn()
+        .unwrap(),
     );
     wait_for(&state.join(local::SOCKET_FILE)).await;
     let server = local::server_in(&state).unwrap();

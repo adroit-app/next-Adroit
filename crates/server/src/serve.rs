@@ -1,6 +1,6 @@
 //! A machine's server: it admits this user's clients on the socket in its
-//! state folder, and paired devices over TCP, and routes each stream they
-//! open.
+//! state folder, and paired devices over TCP and, for the browser, over
+//! WebSocket, and routes each stream they open.
 //!
 //! What lives in the state folder:
 //!
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use adroit_link::{
     Accepted, Connection, Identity, Origin, PeerFile, Server, Stream, WireRead, WireWrite,
-    byte_stream, local,
+    byte_stream, local, web_socket,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +25,9 @@ use tokio::net::{TcpListener, UnixListener};
 
 use crate::relay::{relay, socket_for};
 use crate::sessions::{Agent, Sessions};
+
+/// How long a browser has to finish its WebSocket upgrade.
+const UPGRADE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The folder in `state` that holds the session hosts' sockets and logs.
 pub fn sessions_in(state: &Path) -> PathBuf {
@@ -41,6 +44,8 @@ pub struct Config {
     pub agents: BTreeMap<String, Agent>,
     /// Where paired devices link, if anywhere.
     pub tcp: Option<std::net::TcpListener>,
+    /// Where paired browsers link over WebSocket, if anywhere.
+    pub web: Option<std::net::TcpListener>,
 }
 
 /// What every link is served with.
@@ -64,13 +69,8 @@ pub async fn serve(config: Config) -> io::Result<()> {
     // A socket left behind by a server that is gone would refuse the bind.
     let _ = std::fs::remove_file(&socket);
     let unix = UnixListener::bind(&socket)?;
-    let tcp = match config.tcp {
-        Some(tcp) => {
-            tcp.set_nonblocking(true)?;
-            Some(TcpListener::from_std(tcp)?)
-        }
-        None => None,
-    };
+    let tcp = config.tcp.map(listener).transpose()?;
+    let web = config.web.map(listener).transpose()?;
     let shared = Arc::new(Shared {
         server: Server::new(identity, peers.clone()),
         peers,
@@ -93,20 +93,48 @@ pub async fn serve(config: Config) -> io::Result<()> {
             }
         }
     };
-    let remote = async move {
-        let Some(tcp) = tcp else {
+    let remote = {
+        let shared = shared.clone();
+        async move {
+            let Some(tcp) = tcp else {
+                return std::future::pending().await;
+            };
+            loop {
+                let (stream, _) = tcp.accept().await?;
+                let (read, write) = byte_stream(stream);
+                tokio::spawn(admit(shared.clone(), read, write, Origin::Elsewhere));
+            }
+        }
+    };
+    let browser = async move {
+        let Some(web) = web else {
             return std::future::pending().await;
         };
         loop {
-            let (stream, _) = tcp.accept().await?;
-            let (read, write) = byte_stream(stream);
-            tokio::spawn(admit(shared.clone(), read, write, Origin::Elsewhere));
+            let (stream, _) = web.accept().await?;
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                // A connection that never finishes its upgrade is dropped
+                // rather than held.
+                let upgraded =
+                    tokio::time::timeout(UPGRADE, tokio_tungstenite::accept_async(stream)).await;
+                if let Ok(Ok(socket)) = upgraded {
+                    let (read, write) = web_socket(socket);
+                    admit(shared, read, write, Origin::Elsewhere).await;
+                }
+            });
         }
     };
     tokio::select! {
         result = local => result,
         result = remote => result,
+        result = browser => result,
     }
+}
+
+fn listener(listener: std::net::TcpListener) -> io::Result<TcpListener> {
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
 }
 
 async fn admit<R: WireRead, W: WireWrite>(shared: Arc<Shared>, read: R, write: W, origin: Origin) {

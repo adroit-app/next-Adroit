@@ -53,7 +53,13 @@ async fn a_client_reaches_a_session_host_through_the_server() {
     ]
     .iter()
     .collect();
-    let _server = adroit_next(&["serve", "--no-listen", "--state", state.to_str().unwrap()]);
+    let _server = adroit_next(&[
+        "serve",
+        "--no-listen",
+        "--no-listen-web",
+        "--state",
+        state.to_str().unwrap(),
+    ]);
     wait_for(&state.join(local::SOCKET_FILE)).await;
     let socket = sessions.join("s1.sock");
     let _host = adroit_next(&[
@@ -144,6 +150,7 @@ async fn a_client_starts_a_session_of_an_agent_from_the_settings_and_prompts_it(
     let _server = adroit_next(&[
         "serve",
         "--no-listen",
+        "--no-listen-web",
         "--state",
         state.to_str().unwrap(),
         "--settings",
@@ -218,6 +225,7 @@ async fn a_stopped_session_is_listed_as_not_running() {
     let _server = adroit_next(&[
         "serve",
         "--no-listen",
+        "--no-listen-web",
         "--state",
         state.to_str().unwrap(),
         "--settings",
