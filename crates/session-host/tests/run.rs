@@ -179,3 +179,29 @@ async fn the_agent_runs_in_the_session_s_workspace() {
     );
     host.abort();
 }
+
+#[tokio::test]
+async fn a_client_that_stops_the_session_ends_the_host_for_every_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut desk = Client::connect(&socket).await;
+    let mut phone = Client::connect(&socket).await;
+    desk.subscribe().await;
+    phone.subscribe().await;
+
+    desk.send(SessionRequest::Stop).await;
+
+    let ended = tokio::time::timeout(Duration::from_secs(5), host)
+        .await
+        .expect("the host ends in time")
+        .unwrap();
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(!socket.exists());
+    let line = tokio::time::timeout(Duration::from_secs(5), phone.lines.next_line())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(line, None);
+}

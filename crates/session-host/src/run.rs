@@ -50,7 +50,8 @@ enum Event {
     AgentEnded,
 }
 
-/// Runs the session until its agent ends.
+/// Runs the session until its agent ends or a client stops it; the agent is
+/// stopped with it.
 pub async fn run(config: Config) -> io::Result<()> {
     let log = Log::open(config.log, config.cap)?;
     let mut hub = Hub::new(log, config.acp);
@@ -74,6 +75,9 @@ pub async fn run(config: Config) -> io::Result<()> {
     // A socket left behind by a host that is gone would refuse the bind.
     let _ = std::fs::remove_file(&config.socket);
     let listener = UnixListener::bind(&config.socket)?;
+    // Gone with the host however it ends, so a socket on disk means a host
+    // that listens.
+    let _unlink = Unlink(config.socket.clone());
 
     let (events, mut inbox) = mpsc::unbounded_channel();
     tokio::spawn(read_agent(agent_out, events.clone()));
@@ -105,6 +109,7 @@ pub async fn run(config: Config) -> io::Result<()> {
                     }
                 }
                 Out::Agent(acp) => write_line(&mut agent_in, &acp).await?,
+                Out::End => return Ok(()),
             }
         }
     }
@@ -169,6 +174,14 @@ async fn write_line(
     line.push(b'\n');
     to.write_all(&line).await?;
     to.flush().await
+}
+
+struct Unlink(PathBuf);
+
+impl Drop for Unlink {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn now() -> u64 {

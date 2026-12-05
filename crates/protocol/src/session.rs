@@ -39,6 +39,9 @@ pub enum SessionRequest {
     /// An ACP JSON-RPC message for the agent: a request, a notification, or
     /// the response to one of the agent's requests.
     Acp { acp: Value },
+    /// Ends the session: its agent is stopped and every client's stream
+    /// ends. The log stays.
+    Stop,
 }
 
 /// What a session host says on a session's stream.
@@ -83,6 +86,11 @@ mod tests {
     fn round_trip_reply(reply: SessionReply, wire: Value) {
         assert_eq!(serde_json::to_value(&reply).unwrap(), wire);
         assert_eq!(serde_json::from_value::<SessionReply>(wire).unwrap(), reply);
+    }
+
+    #[test]
+    fn stopping_asks_for_nothing_more() {
+        round_trip_request(SessionRequest::Stop, json!({"op": "stop"}));
     }
 
     fn round_trip_request(request: SessionRequest, wire: Value) {

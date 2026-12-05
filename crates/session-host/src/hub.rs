@@ -19,6 +19,8 @@ use crate::router::{ClientId, Route, Router};
 pub enum Out {
     Client(ClientId, SessionReply),
     Agent(Value),
+    /// The session ends.
+    End,
 }
 
 pub struct Hub {
@@ -64,6 +66,7 @@ impl Hub {
     ) -> io::Result<Vec<Out>> {
         match request {
             SessionRequest::Subscribe { from } => Ok(self.subscribe(client, from)),
+            SessionRequest::Stop => Ok(vec![Out::End]),
             SessionRequest::Acp { acp } => match self.router.from_client(client, acp) {
                 Route::ToAgent { acp, log } => {
                     // Logged before it is sent, so nothing reaches the agent
@@ -333,6 +336,16 @@ mod tests {
             )]
         );
         assert!(!hub.is_waiting());
+    }
+
+    #[test]
+    fn a_client_that_asks_ends_the_session() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+
+        let out = hub.from_client(a, SessionRequest::Stop, 0).unwrap();
+
+        assert_eq!(out, vec![Out::End]);
     }
 
     #[test]
