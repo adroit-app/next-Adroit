@@ -42,6 +42,9 @@ pub enum SessionRequest {
     /// Ends the session: its agent is stopped and every client's stream
     /// ends. The log stays.
     Stop,
+    /// Whether the agent waits on the user, answered at once and needing no
+    /// subscription: what a list of sessions shows of each.
+    Status,
 }
 
 /// What a session host says on a session's stream.
@@ -75,6 +78,12 @@ pub enum SessionReply {
     AlreadyAnswered {
         id: Value,
     },
+    /// The answer to `status`: whether a request of the agent's waits for an
+    /// answer, and the last entry logged (0 for none).
+    Status {
+        waiting: bool,
+        last: u64,
+    },
 }
 
 #[cfg(test)]
@@ -86,6 +95,18 @@ mod tests {
     fn round_trip_reply(reply: SessionReply, wire: Value) {
         assert_eq!(serde_json::to_value(&reply).unwrap(), wire);
         assert_eq!(serde_json::from_value::<SessionReply>(wire).unwrap(), reply);
+    }
+
+    #[test]
+    fn the_status_is_asked_without_subscribing_and_says_whether_the_agent_waits() {
+        round_trip_request(SessionRequest::Status, json!({"op": "status"}));
+        round_trip_reply(
+            SessionReply::Status {
+                waiting: true,
+                last: 9,
+            },
+            json!({"op": "status", "waiting": true, "last": 9}),
+        );
     }
 
     #[test]

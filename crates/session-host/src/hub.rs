@@ -67,6 +67,13 @@ impl Hub {
         match request {
             SessionRequest::Subscribe { from } => Ok(self.subscribe(client, from)),
             SessionRequest::Stop => Ok(vec![Out::End]),
+            SessionRequest::Status => Ok(vec![Out::Client(
+                client,
+                SessionReply::Status {
+                    waiting: self.router.is_waiting(),
+                    last: self.log.last(),
+                },
+            )]),
             SessionRequest::Acp { acp } => match self.router.from_client(client, acp) {
                 Route::ToAgent { acp, log } => {
                     // Logged before it is sent, so nothing reaches the agent
@@ -336,6 +343,37 @@ mod tests {
             )]
         );
         assert!(!hub.is_waiting());
+    }
+
+    #[test]
+    fn a_client_that_has_not_subscribed_is_told_whether_the_agent_waits() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        hub.from_agent(update(1), 0).unwrap();
+        let quiet = hub.connect();
+        let status = |hub: &mut Hub| hub.from_client(quiet, SessionRequest::Status, 0).unwrap();
+        assert_eq!(
+            status(&mut hub),
+            vec![Out::Client(
+                quiet,
+                SessionReply::Status {
+                    waiting: false,
+                    last: 1
+                }
+            )]
+        );
+
+        hub.from_agent(ask("p"), 0).unwrap();
+
+        assert_eq!(
+            status(&mut hub),
+            vec![Out::Client(
+                quiet,
+                SessionReply::Status {
+                    waiting: true,
+                    last: 2
+                }
+            )]
+        );
     }
 
     #[test]

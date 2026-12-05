@@ -110,6 +110,11 @@ impl Log {
         Ok(entry)
     }
 
+    /// The last entry logged, 0 for none.
+    pub fn last(&self) -> u64 {
+        self.last
+    }
+
     /// Everything logged from `from` on.
     pub fn since(&self, from: u64) -> Replay {
         let first = self.entries.first().map(|(e, _)| e.seq);
