@@ -1,0 +1,8 @@
+[package]
+name = "adroit-protocol"
+description = "What Adroit carries over Adroit Link besides ACP and MCP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
