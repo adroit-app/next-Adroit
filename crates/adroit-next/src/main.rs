@@ -37,6 +37,9 @@ enum Command {
         /// About how many bytes the log keeps.
         #[arg(long, default_value_t = 64 << 20)]
         cap: u64,
+        /// The directory the agent runs in [default: this one].
+        #[arg(long)]
+        cwd: Option<PathBuf>,
         /// The revision of ACP the agent speaks.
         #[arg(long, default_value_t = 2)]
         acp_protocol: u32,
@@ -70,6 +73,7 @@ fn main() -> ExitCode {
             socket,
             log,
             cap,
+            cwd,
             acp_protocol,
             acp_sdk,
             agent,
@@ -79,6 +83,7 @@ fn main() -> ExitCode {
                 log,
                 cap,
                 agent,
+                cwd,
                 acp: AcpRevision {
                     protocol: acp_protocol,
                     sdk: acp_sdk,

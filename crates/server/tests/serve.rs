@@ -26,6 +26,7 @@ fn start_host(sessions: &Path, id: &str) {
         log: sessions.join(format!("{id}.jsonl")),
         cap: u64::MAX,
         agent: vec!["perl".into(), agent.display().to_string()],
+        cwd: None,
         acp: AcpRevision {
             protocol: 2,
             sdk: "test".into(),

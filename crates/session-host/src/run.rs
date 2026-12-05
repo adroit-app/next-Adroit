@@ -33,6 +33,8 @@ pub struct Config {
     /// The program that speaks ACP on its standard input and output, and its
     /// arguments.
     pub agent: Vec<String>,
+    /// The directory the agent runs in; the session host's own when `None`.
+    pub cwd: Option<PathBuf>,
     /// The revision of ACP the agent speaks, named to every client.
     pub acp: AcpRevision,
 }
@@ -56,7 +58,11 @@ pub async fn run(config: Config) -> io::Result<()> {
     let Some((program, args)) = config.agent.split_first() else {
         return Err(io::Error::other("no agent program to run"));
     };
-    let mut agent = Command::new(program)
+    let mut agent = Command::new(program);
+    if let Some(cwd) = &config.cwd {
+        agent.current_dir(cwd);
+    }
+    let mut agent = agent
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

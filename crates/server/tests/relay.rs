@@ -27,6 +27,7 @@ fn host(dir: &Path) -> PathBuf {
         log: dir.join("s1.jsonl"),
         cap: u64::MAX,
         agent: vec!["perl".into(), agent.display().to_string()],
+        cwd: None,
         acp: AcpRevision {
             protocol: 2,
             sdk: "test".into(),

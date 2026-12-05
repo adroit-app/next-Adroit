@@ -70,6 +70,7 @@ fn config(dir: &Path) -> Config {
         log: dir.join("log.jsonl"),
         cap: u64::MAX,
         agent: vec!["perl".into(), agent.display().to_string()],
+        cwd: None,
         acp: AcpRevision {
             protocol: 2,
             sdk: "test".into(),
@@ -148,5 +149,33 @@ async fn a_client_that_comes_later_is_sent_what_it_missed() {
     assert_eq!(phone.entry().await["method"], "session/update");
     assert_eq!(phone.entry().await["method"], "session/request_permission");
     assert_eq!(phone.next().await, SessionReply::CaughtUp { last: 3 });
+    host.abort();
+}
+
+#[tokio::test]
+async fn the_agent_runs_in_the_session_s_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = Config {
+        cwd: Some(workspace.clone()),
+        ..config(dir.path())
+    };
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut desk = Client::connect(&socket).await;
+    desk.subscribe().await;
+    desk.send(SessionRequest::Acp {
+        acp: json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
+    })
+    .await;
+    desk.entry().await;
+
+    let update = desk.entry().await;
+
+    assert_eq!(
+        PathBuf::from(update["params"]["cwd"].as_str().unwrap()),
+        workspace.canonicalize().unwrap()
+    );
     host.abort();
 }

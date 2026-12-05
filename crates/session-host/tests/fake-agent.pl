@@ -5,6 +5,7 @@
 use strict;
 use warnings;
 use JSON::PP;
+use Cwd qw(getcwd);
 
 $| = 1;
 my $json = JSON::PP->new->canonical;
@@ -14,7 +15,7 @@ my $asked = 0;
 while (my $line = <STDIN>) {
     my $msg = $json->decode($line);
     if (($msg->{method} // '') eq 'session/prompt') {
-        print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {text => 'thinking'}}), "\n";
+        print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {text => "thinking", cwd => getcwd()}}), "\n";
         my $ask = 'p' . ++$asked;
         $waiting{$ask} = $msg->{id};
         print $json->encode({jsonrpc => '2.0', id => $ask, method => 'session/request_permission', params => {}}), "\n";
