@@ -1,0 +1,361 @@
+//! A session as its clients see it: what each client is sent when it
+//! subscribes, when it speaks, and when the agent does.
+//!
+//! The hub does no I/O of its own beyond the log. It says what to send and to
+//! whom, and the session host's connections carry it out; so the order of
+//! what every client sees is decided here, in one place.
+
+use std::collections::BTreeSet;
+use std::io;
+
+use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
+use serde_json::Value;
+
+use crate::log::Log;
+use crate::router::{ClientId, Route, Router};
+
+/// Something to send.
+#[derive(Debug, PartialEq)]
+pub enum Out {
+    Client(ClientId, SessionReply),
+    Agent(Value),
+}
+
+pub struct Hub {
+    log: Log,
+    router: Router,
+    acp: AcpRevision,
+    next: ClientId,
+    /// The clients that have subscribed, and so receive each entry as it is
+    /// logged.
+    subscribed: BTreeSet<ClientId>,
+}
+
+impl Hub {
+    pub fn new(log: Log, acp: AcpRevision) -> Self {
+        Self {
+            log,
+            router: Router::default(),
+            acp,
+            next: 0,
+            subscribed: BTreeSet::new(),
+        }
+    }
+
+    /// Numbers a new client.
+    pub fn connect(&mut self) -> ClientId {
+        self.next += 1;
+        self.next
+    }
+
+    /// Forgets a client that has gone.
+    pub fn disconnect(&mut self, client: ClientId) {
+        self.subscribed.remove(&client);
+        self.router.left(client);
+    }
+
+    /// What follows from `request`, received from `client` at `at`
+    /// milliseconds since the epoch.
+    pub fn from_client(
+        &mut self,
+        client: ClientId,
+        request: SessionRequest,
+        at: u64,
+    ) -> io::Result<Vec<Out>> {
+        match request {
+            SessionRequest::Subscribe { from } => Ok(self.subscribe(client, from)),
+            SessionRequest::Acp { acp } => match self.router.from_client(client, acp) {
+                Route::ToAgent { acp, log } => {
+                    // Logged before it is sent, so nothing reaches the agent
+                    // that the log, and so every other client, never saw.
+                    let mut out = if log {
+                        self.log(at, acp.clone())?
+                    } else {
+                        Vec::new()
+                    };
+                    out.push(Out::Agent(acp));
+                    Ok(out)
+                }
+                Route::AlreadyClosed { client, id } => Ok(vec![Out::Client(
+                    client,
+                    SessionReply::AlreadyAnswered { id },
+                )]),
+                Route::ToClient { client, acp } => {
+                    Ok(vec![Out::Client(client, SessionReply::Acp { acp })])
+                }
+                Route::ToEveryone { acp } => self.log(at, acp),
+                Route::Dropped => Ok(Vec::new()),
+            },
+        }
+    }
+
+    /// What follows from `acp`, received from the agent at `at`.
+    pub fn from_agent(&mut self, acp: Value, at: u64) -> io::Result<Vec<Out>> {
+        match self.router.from_agent(acp) {
+            Route::ToEveryone { acp } => self.log(at, acp),
+            Route::ToClient { client, acp } => {
+                Ok(vec![Out::Client(client, SessionReply::Acp { acp })])
+            }
+            Route::ToAgent { acp, .. } => Ok(vec![Out::Agent(acp)]),
+            Route::AlreadyClosed { .. } | Route::Dropped => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether the agent waits on an answer from the user.
+    pub fn is_waiting(&self) -> bool {
+        self.router.is_waiting()
+    }
+
+    fn subscribe(&mut self, client: ClientId, from: u64) -> Vec<Out> {
+        let replay = self.log.since(from);
+        let mut out = vec![Out::Client(
+            client,
+            SessionReply::Hello {
+                acp: self.acp.clone(),
+            },
+        )];
+        if let Some(first) = replay.truncated {
+            out.push(Out::Client(client, SessionReply::Truncated { first }));
+        }
+        out.extend(
+            replay
+                .entries
+                .into_iter()
+                .map(|entry| Out::Client(client, SessionReply::Entry(entry))),
+        );
+        out.push(Out::Client(
+            client,
+            SessionReply::CaughtUp { last: replay.last },
+        ));
+        self.subscribed.insert(client);
+        out
+    }
+
+    /// Logs `acp` and sends the entry to every subscribed client.
+    fn log(&mut self, at: u64, acp: Value) -> io::Result<Vec<Out>> {
+        let entry = self.log.append(at, acp)?;
+        Ok(self
+            .subscribed
+            .iter()
+            .map(|&client| Out::Client(client, SessionReply::Entry(entry.clone())))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use adroit_protocol::session::Entry;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn revision() -> AcpRevision {
+        AcpRevision {
+            protocol: 2,
+            sdk: "5.6.1".into(),
+        }
+    }
+
+    fn hub(cap: u64) -> (Hub, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(dir.path().join("log"), cap).unwrap();
+        (Hub::new(log, revision()), dir)
+    }
+
+    fn subscribe(hub: &mut Hub, from: u64) -> (ClientId, Vec<Out>) {
+        let client = hub.connect();
+        let out = hub
+            .from_client(client, SessionRequest::Subscribe { from }, 0)
+            .unwrap();
+        (client, out)
+    }
+
+    fn acp(hub: &mut Hub, client: ClientId, acp: Value) -> Vec<Out> {
+        hub.from_client(client, SessionRequest::Acp { acp }, 0)
+            .unwrap()
+    }
+
+    fn update(n: u64) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"n": n}})
+    }
+
+    fn ask(id: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {}})
+    }
+
+    fn answer(id: &str) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "selected"}}})
+    }
+
+    fn entry(seq: u64, acp: Value) -> SessionReply {
+        SessionReply::Entry(Entry { seq, at: 0, acp })
+    }
+
+    #[test]
+    fn a_subscription_to_an_empty_log_says_hello_and_is_caught_up_at_once() {
+        let (mut hub, _dir) = hub(u64::MAX);
+
+        let (client, out) = subscribe(&mut hub, 1);
+
+        assert_eq!(
+            out,
+            vec![
+                Out::Client(client, SessionReply::Hello { acp: revision() }),
+                Out::Client(client, SessionReply::CaughtUp { last: 0 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subscription_replays_the_log_from_where_it_asks_then_says_it_is_caught_up() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        for n in 1..=3 {
+            hub.from_agent(update(n), 0).unwrap();
+        }
+
+        let (client, out) = subscribe(&mut hub, 2);
+
+        assert_eq!(
+            out,
+            vec![
+                Out::Client(client, SessionReply::Hello { acp: revision() }),
+                Out::Client(client, entry(2, update(2))),
+                Out::Client(client, entry(3, update(3))),
+                Out::Client(client, SessionReply::CaughtUp { last: 3 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subscription_to_a_truncated_log_says_where_it_begins_before_the_entries() {
+        let (mut hub, _dir) = hub(1);
+        hub.from_agent(update(1), 0).unwrap();
+        hub.from_agent(update(2), 0).unwrap();
+
+        let (client, out) = subscribe(&mut hub, 1);
+
+        assert_eq!(
+            out[1],
+            Out::Client(client, SessionReply::Truncated { first: 2 })
+        );
+        assert_eq!(out[2], Out::Client(client, entry(2, update(2))));
+    }
+
+    #[test]
+    fn what_the_agent_says_reaches_every_subscribed_client_and_no_other() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+        let (b, _) = subscribe(&mut hub, 1);
+        let _quiet = hub.connect();
+
+        let out = hub.from_agent(update(1), 0).unwrap();
+
+        assert_eq!(
+            out,
+            vec![
+                Out::Client(a, entry(1, update(1))),
+                Out::Client(b, entry(1, update(1))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_client_s_prompt_is_logged_for_every_client_and_sent_to_the_agent() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+        let (b, _) = subscribe(&mut hub, 1);
+        let prompt = json!({"jsonrpc": "2.0", "id": 7, "method": "session/prompt", "params": {}});
+
+        let out = acp(&mut hub, a, prompt);
+
+        let sent = json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}});
+        assert_eq!(
+            out,
+            vec![
+                Out::Client(a, entry(1, sent.clone())),
+                Out::Client(b, entry(1, sent.clone())),
+                Out::Agent(sent),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_agent_s_response_reaches_only_the_client_that_asked_under_its_own_id() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+        subscribe(&mut hub, 1);
+        acp(
+            &mut hub,
+            a,
+            json!({"jsonrpc": "2.0", "id": 7, "method": "session/prompt", "params": {}}),
+        );
+
+        let out = hub
+            .from_agent(json!({"jsonrpc": "2.0", "id": 1, "result": {}}), 0)
+            .unwrap();
+
+        assert_eq!(
+            out,
+            vec![Out::Client(
+                a,
+                SessionReply::Acp {
+                    acp: json!({"jsonrpc": "2.0", "id": 7, "result": {}})
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn the_first_answer_reaches_the_agent_and_every_client_and_a_later_one_is_told_it_is_late() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+        let (b, _) = subscribe(&mut hub, 1);
+        hub.from_agent(ask("p"), 0).unwrap();
+        assert!(hub.is_waiting());
+
+        let first = acp(&mut hub, a, answer("p"));
+        let second = acp(&mut hub, b, answer("p"));
+
+        assert_eq!(
+            first,
+            vec![
+                Out::Client(a, entry(2, answer("p"))),
+                Out::Client(b, entry(2, answer("p"))),
+                Out::Agent(answer("p")),
+            ]
+        );
+        assert_eq!(
+            second,
+            vec![Out::Client(
+                b,
+                SessionReply::AlreadyAnswered { id: json!("p") }
+            )]
+        );
+        assert!(!hub.is_waiting());
+    }
+
+    #[test]
+    fn a_client_that_left_is_sent_nothing() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let (a, _) = subscribe(&mut hub, 1);
+        hub.disconnect(a);
+
+        assert_eq!(hub.from_agent(update(1), 0).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn numbering_goes_on_across_a_new_hub_over_the_same_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let mut first = Hub::new(Log::open(path.clone(), u64::MAX).unwrap(), revision());
+        first.from_agent(update(1), 0).unwrap();
+        drop(first);
+
+        let mut woken = Hub::new(Log::open(path, u64::MAX).unwrap(), revision());
+        let (client, _) = subscribe(&mut woken, 2);
+        let out = woken.from_agent(update(2), 0).unwrap();
+
+        assert_eq!(out, vec![Out::Client(client, entry(2, update(2)))]);
+    }
+}
