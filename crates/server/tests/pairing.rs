@@ -29,6 +29,7 @@ async fn start_with_web(state: &Path) -> (SocketAddr, SocketAddr) {
         agents: Default::default(),
         tcp: Some(tcp),
         web: Some(web),
+        page: None,
     }));
     for _ in 0..250 {
         if state.join(local::SOCKET_FILE).exists() {

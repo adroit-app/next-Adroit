@@ -51,8 +51,11 @@ pub struct Config {
     pub agents: BTreeMap<String, Agent>,
     /// Where paired devices link, if anywhere.
     pub tcp: Option<std::net::TcpListener>,
-    /// Where paired browsers link over WebSocket, if anywhere.
+    /// Where paired browsers link over WebSocket, if anywhere, and where the
+    /// page is served.
     pub web: Option<std::net::TcpListener>,
+    /// The folder of the browser page, if one is served.
+    pub page: Option<PathBuf>,
 }
 
 /// What every link is served with.
@@ -119,18 +122,30 @@ pub async fn serve(config: Config) -> io::Result<()> {
             }
         }
     };
+    let page = Arc::new(config.page);
     let browser = async move {
         let Some(web) = web else {
             return std::future::pending().await;
         };
         loop {
-            let (stream, _) = web.accept().await?;
+            let (mut stream, peer) = web.accept().await?;
             let shared = shared.clone();
+            let page = page.clone();
             tokio::spawn(async move {
-                // A connection that never finishes its upgrade is dropped
-                // rather than held.
+                // A connection that never finishes its request or its upgrade
+                // is dropped rather than held.
+                let Ok(Ok(Some(head))) =
+                    tokio::time::timeout(UPGRADE, crate::page::read_head(&mut stream)).await
+                else {
+                    return;
+                };
+                if !crate::page::is_upgrade(&head) {
+                    crate::page::answer(stream, &head, page.as_deref(), peer.ip()).await;
+                    return;
+                }
+                let replayed = crate::page::Replayed::new(head, stream);
                 let upgraded =
-                    tokio::time::timeout(UPGRADE, tokio_tungstenite::accept_async(stream)).await;
+                    tokio::time::timeout(UPGRADE, tokio_tungstenite::accept_async(replayed)).await;
                 if let Ok(Ok(socket)) = upgraded {
                     let (read, write) = web_socket(socket);
                     admit(shared, read, write, Origin::Elsewhere).await;

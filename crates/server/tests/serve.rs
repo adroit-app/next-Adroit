@@ -43,6 +43,7 @@ fn config(state: &Path) -> Config {
         agents: Default::default(),
         tcp: None,
         web: None,
+        page: None,
     }
 }
 

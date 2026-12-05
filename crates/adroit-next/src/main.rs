@@ -63,6 +63,9 @@ enum Command {
         /// Admit no browser.
         #[arg(long, conflicts_with = "listen_web")]
         no_listen_web: bool,
+        /// The folder of the browser page, served where browsers link.
+        #[arg(long, conflicts_with = "no_listen_web")]
+        page: Option<PathBuf>,
     },
     /// Pair a device: accept its request and type the code it shows.
     Pair {
@@ -131,6 +134,7 @@ fn run(command: Command) -> Result<(), String> {
             no_listen,
             listen_web,
             no_listen_web,
+            page,
         } => {
             let state = state.resolve()?;
             let settings = settings
@@ -167,6 +171,7 @@ fn run(command: Command) -> Result<(), String> {
                     agents: settings.agents,
                     tcp,
                     web,
+                    page,
                 }))
                 .map_err(|e| e.to_string())
         }
