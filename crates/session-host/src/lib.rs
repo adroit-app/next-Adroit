@@ -1,3 +1,4 @@
 //! One running session: its agent, its log, and every client that watches it.
 
 pub mod log;
+pub mod router;
