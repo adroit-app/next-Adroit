@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use adroit_link::{Identity, byte_stream, connect, local};
 use adroit_protocol::session::{SessionReply, SessionRequest};
+use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
 use tokio::net::UnixStream;
 
 /// A child process killed when the test ends, however it ends.
@@ -92,4 +93,101 @@ async fn a_client_reaches_a_session_host_through_the_server() {
         panic!("expected hello");
     };
     assert_eq!((acp.protocol, acp.sdk.as_str()), (2, "test"));
+}
+
+async fn link(state: &Path) -> adroit_link::Connection {
+    wait_for(&state.join(local::SOCKET_FILE)).await;
+    let stream = UnixStream::connect(state.join(local::SOCKET_FILE))
+        .await
+        .unwrap();
+    let (read, write) = byte_stream(stream);
+    connect(
+        read,
+        write,
+        &Identity::generate(),
+        local::server_in(state).unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn next(stream: &mut adroit_link::Stream) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(10), stream.recv())
+        .await
+        .expect("an answer in time")
+        .unwrap()
+        .expect("the stream stays open")
+}
+
+#[tokio::test]
+async fn a_client_starts_a_session_of_an_agent_from_the_settings_and_prompts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let agent: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "session-host",
+        "tests",
+        "fake-agent.pl",
+    ]
+    .iter()
+    .collect();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "[agents.fake]\ncommand = [\"perl\", {:?}]\nacp_sdk = \"test\"\n",
+            agent.display().to_string()
+        ),
+    )
+    .unwrap();
+    let _server = adroit_next(&[
+        "serve",
+        "--state",
+        state.to_str().unwrap(),
+        "--settings",
+        settings.to_str().unwrap(),
+    ]);
+    let connection = link(&state).await;
+
+    let mut sessions = connection.open("sessions").unwrap();
+    sessions
+        .send(
+            serde_json::to_vec(&SessionsRequest::Start {
+                cwd: dir.path().display().to_string(),
+                agent: "fake".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let reply: SessionsReply = serde_json::from_slice(&next(&mut sessions).await).unwrap();
+    let SessionsReply::Started { session } = reply else {
+        panic!("expected started, got {reply:?}");
+    };
+    let mut stream = connection.open(format!("session/{}", session.id)).unwrap();
+    let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
+    stream
+        .send(send(SessionRequest::Subscribe { from: 1 }))
+        .await
+        .unwrap();
+    let hello: SessionReply = serde_json::from_slice(&next(&mut stream).await).unwrap();
+    assert!(matches!(hello, SessionReply::Hello { .. }));
+    next(&mut stream).await;
+    stream
+        .send(send(SessionRequest::Acp {
+            acp: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
+        }))
+        .await
+        .unwrap();
+    next(&mut stream).await;
+
+    let update: SessionReply = serde_json::from_slice(&next(&mut stream).await).unwrap();
+    let SessionReply::Entry(update) = update else {
+        panic!("expected the agent's update, got {update:?}");
+    };
+    assert_eq!(
+        PathBuf::from(update.acp["params"]["cwd"].as_str().unwrap()),
+        dir.path().canonicalize().unwrap()
+    );
 }

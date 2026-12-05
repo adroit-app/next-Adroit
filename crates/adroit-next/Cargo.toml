@@ -12,6 +12,8 @@ adroit-protocol.workspace = true
 adroit-server.workspace = true
 adroit-session-host.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }
+serde.workspace = true
+toml = "1.2.3"
 tokio.workspace = true
 
 [dev-dependencies]

@@ -8,6 +8,9 @@ use JSON::PP;
 use Cwd qw(getcwd);
 
 $| = 1;
+# Run with no session host to end it, it would outlive the test; it ends
+# by itself, and its host with it.
+alarm 30;
 my $json = JSON::PP->new->canonical;
 my %waiting;    # permission id => prompt id it holds up
 my $asked = 0;

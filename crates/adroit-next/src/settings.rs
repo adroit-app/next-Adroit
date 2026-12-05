@@ -1,0 +1,117 @@
+//! The settings file: `$XDG_CONFIG_HOME/adroit-next/settings.toml`, else
+//! `~/.config/adroit-next/settings.toml`.
+//!
+//! ```toml
+//! [agents.claude]
+//! command = ["claude-agent-acp"]
+//! acp_sdk = "5.6.1"
+//! ```
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use adroit_server::sessions::Agent;
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Settings {
+    /// The agents sessions can be started with, by name.
+    #[serde(default)]
+    pub agents: BTreeMap<String, Agent>,
+}
+
+/// The settings in `path`; none when there is no file, since a machine that
+/// only serves needs none.
+pub fn load(path: &Path) -> Result<Settings, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The settings file when none is given.
+pub fn default_path(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    Some(
+        base(xdg_config_home, home, ".config")?
+            .join("adroit-next")
+            .join("settings.toml"),
+    )
+}
+
+/// An XDG base folder: the variable's path when it is absolute, as the XDG
+/// base directory rules ask, else `fallback` in the home folder.
+pub fn base(xdg: Option<OsString>, home: Option<OsString>, fallback: &str) -> Option<PathBuf> {
+    xdg.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| PathBuf::from(home).join(fallback)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use adroit_server::sessions::Agent;
+
+    use super::*;
+
+    #[test]
+    fn each_agent_names_its_command_and_the_acp_sdk_it_is_built_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[agents.claude]\ncommand = [\"claude-acp\", \"--flag\"]\nacp_sdk = \"5.6.1\"\n",
+        )
+        .unwrap();
+
+        let settings = load(&path).unwrap();
+
+        assert_eq!(
+            settings.agents,
+            [(
+                "claude".to_string(),
+                Agent {
+                    command: vec!["claude-acp".into(), "--flag".into()],
+                    acp_sdk: "5.6.1".into(),
+                }
+            )]
+            .into()
+        );
+    }
+
+    #[test]
+    fn with_no_settings_file_there_are_no_agents() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let settings = load(&dir.path().join("settings.toml")).unwrap();
+
+        assert!(settings.agents.is_empty());
+    }
+
+    #[test]
+    fn a_settings_file_that_does_not_read_is_an_error_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[agents.claude]\ncommand = \"not a list\"\n").unwrap();
+
+        let error = load(&path).unwrap_err();
+
+        assert!(error.contains(&path.display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn the_settings_file_is_under_xdg_config_home_when_it_is_absolute() {
+        assert_eq!(
+            default_path(Some("/x/config".into()), Some("/home/me".into())),
+            Some(PathBuf::from("/x/config/adroit-next/settings.toml"))
+        );
+        assert_eq!(
+            default_path(Some("relative".into()), Some("/home/me".into())),
+            Some(PathBuf::from("/home/me/.config/adroit-next/settings.toml"))
+        );
+        assert_eq!(default_path(None, None), None);
+    }
+}

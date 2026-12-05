@@ -10,6 +10,8 @@ use std::process::ExitCode;
 use adroit_protocol::session::AcpRevision;
 use clap::{Parser, Subcommand};
 
+mod settings;
+
 #[derive(Parser)]
 #[command(name = "adroit-next", version, about)]
 struct Cli {
@@ -25,6 +27,10 @@ enum Command {
         /// else ~/.local/state/adroit-next].
         #[arg(long)]
         state: Option<PathBuf>,
+        /// The settings file [default: $XDG_CONFIG_HOME/adroit-next/settings.toml,
+        /// else ~/.config/adroit-next/settings.toml].
+        #[arg(long)]
+        settings: Option<PathBuf>,
     },
     /// Run one session: its agent, its log, and every client that watches it.
     SessionHost {
@@ -60,18 +66,33 @@ fn main() -> ExitCode {
         Err(e) => return fail(&e),
     };
     let result = match cli.command {
-        Command::Serve { state } => {
+        Command::Serve { state, settings } => {
             let Some(state) = state.or_else(|| {
                 default_state(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
             }) else {
                 eprintln!("adroit-next: no state folder: set HOME or pass --state");
                 return ExitCode::FAILURE;
             };
-            runtime.block_on(adroit_server::serve::serve(
-                state,
-                Vec::new(),
-                Default::default(),
-            ))
+            let Some(settings) = settings.or_else(|| {
+                settings::default_path(
+                    std::env::var_os("XDG_CONFIG_HOME"),
+                    std::env::var_os("HOME"),
+                )
+            }) else {
+                eprintln!("adroit-next: no settings file: set HOME or pass --settings");
+                return ExitCode::FAILURE;
+            };
+            let settings = match settings::load(&settings) {
+                Ok(settings) => settings,
+                Err(e) => return fail(&e),
+            };
+            // Session hosts are this same program, so a host always speaks
+            // the envelope of the server that started it.
+            let host = match std::env::current_exe() {
+                Ok(exe) => vec![exe.display().to_string(), "session-host".into()],
+                Err(e) => return fail(&e),
+            };
+            runtime.block_on(adroit_server::serve::serve(state, host, settings.agents))
         }
         Command::SessionHost {
             socket,
@@ -110,11 +131,7 @@ fn fail(error: &dyn std::fmt::Display) -> ExitCode {
 /// it is an absolute path, as the XDG base directory rules ask, else under
 /// `~/.local/state`.
 fn default_state(xdg_state_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    let base = xdg_state_home
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".local").join("state")))?;
-    Some(base.join("adroit-next"))
+    Some(settings::base(xdg_state_home, home, ".local/state")?.join("adroit-next"))
 }
 
 #[cfg(test)]
