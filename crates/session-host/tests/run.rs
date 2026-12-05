@@ -1,0 +1,152 @@
+//! A session host run as it runs for real: over a Unix socket, with an agent
+//! process on the other end of its standard input and output.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
+use adroit_session_host::run::{Config, run};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+struct Client {
+    lines: Lines<BufReader<OwnedReadHalf>>,
+    write: OwnedWriteHalf,
+}
+
+impl Client {
+    async fn connect(socket: &Path) -> Self {
+        for _ in 0..100 {
+            if let Ok(stream) = UnixStream::connect(socket).await {
+                let (read, write) = stream.into_split();
+                return Self {
+                    lines: BufReader::new(read).lines(),
+                    write,
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the session host never listened on {}", socket.display());
+    }
+
+    async fn send(&mut self, request: SessionRequest) {
+        let mut line = serde_json::to_vec(&request).unwrap();
+        line.push(b'\n');
+        self.write.write_all(&line).await.unwrap();
+    }
+
+    async fn next(&mut self) -> SessionReply {
+        let line = tokio::time::timeout(Duration::from_secs(5), self.lines.next_line())
+            .await
+            .expect("a reply in time")
+            .unwrap()
+            .expect("the connection stays open");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn subscribe(&mut self) {
+        self.send(SessionRequest::Subscribe { from: 1 }).await;
+        assert!(matches!(self.next().await, SessionReply::Hello { .. }));
+        assert!(matches!(self.next().await, SessionReply::CaughtUp { .. }));
+    }
+
+    /// The ACP message of the next entry.
+    async fn entry(&mut self) -> Value {
+        match self.next().await {
+            SessionReply::Entry(entry) => entry.acp,
+            other => panic!("expected an entry, got {other:?}"),
+        }
+    }
+}
+
+fn config(dir: &Path) -> Config {
+    let agent: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fake-agent.pl"]
+        .iter()
+        .collect();
+    Config {
+        socket: dir.join("session.sock"),
+        log: dir.join("log.jsonl"),
+        cap: u64::MAX,
+        agent: vec!["perl".into(), agent.display().to_string()],
+        acp: AcpRevision {
+            protocol: 2,
+            sdk: "test".into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn two_clients_see_one_turn_and_only_the_first_answer_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut desk = Client::connect(&socket).await;
+    let mut phone = Client::connect(&socket).await;
+    desk.subscribe().await;
+    phone.subscribe().await;
+
+    desk.send(SessionRequest::Acp {
+        acp: json!({"jsonrpc": "2.0", "id": 41, "method": "session/prompt", "params": {}}),
+    })
+    .await;
+
+    for client in [&mut desk, &mut phone] {
+        assert_eq!(client.entry().await["method"], "session/prompt");
+        assert_eq!(client.entry().await["method"], "session/update");
+        assert_eq!(client.entry().await["method"], "session/request_permission");
+    }
+    let answer =
+        json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected"}}});
+    phone
+        .send(SessionRequest::Acp {
+            acp: answer.clone(),
+        })
+        .await;
+    assert_eq!(desk.entry().await, answer);
+    assert_eq!(phone.entry().await, answer);
+    desk.send(SessionRequest::Acp {
+        acp: answer.clone(),
+    })
+    .await;
+
+    assert_eq!(
+        desk.next().await,
+        SessionReply::AlreadyAnswered { id: json!("p1") }
+    );
+    assert_eq!(
+        desk.next().await,
+        SessionReply::Acp {
+            acp: json!({"jsonrpc": "2.0", "id": 41, "result": {"stopReason": "end_turn"}})
+        }
+    );
+    host.abort();
+}
+
+#[tokio::test]
+async fn a_client_that_comes_later_is_sent_what_it_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut desk = Client::connect(&socket).await;
+    desk.subscribe().await;
+    desk.send(SessionRequest::Acp {
+        acp: json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
+    })
+    .await;
+    for _ in 0..3 {
+        desk.entry().await;
+    }
+
+    let mut phone = Client::connect(&socket).await;
+    phone.send(SessionRequest::Subscribe { from: 2 }).await;
+
+    assert!(matches!(phone.next().await, SessionReply::Hello { .. }));
+    assert_eq!(phone.entry().await["method"], "session/update");
+    assert_eq!(phone.entry().await["method"], "session/request_permission");
+    assert_eq!(phone.next().await, SessionReply::CaughtUp { last: 3 });
+    host.abort();
+}
