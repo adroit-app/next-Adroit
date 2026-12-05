@@ -49,4 +49,4 @@ stamp-check:
     tmp=$(mktemp -d) && cp Cargo.toml Cargo.lock "$tmp" && perl scripts/stamp-version.pl 0.0.0-ci "$tmp"
 
 # Everything CI runs.
-ci: fmt-check lint typecheck test stamp-check
+ci: install fmt-check lint typecheck test stamp-check
