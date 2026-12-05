@@ -95,6 +95,9 @@
               pkgs.bun
               # Vitest runs its CLI on Node.
               pkgs.nodejs
+              # Binds the browser build of Adroit Link for JavaScript; its version
+              # is the one Cargo.toml pins wasm-bindgen to.
+              pkgs.wasm-bindgen-cli
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
           };

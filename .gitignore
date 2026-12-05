@@ -5,3 +5,4 @@ result
 /.claude/worktrees/
 /node_modules
 dist/
+/packages/link/wasm/

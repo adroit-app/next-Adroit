@@ -25,14 +25,21 @@ fmt-check:
 # Lint with every warning as an error.
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p adroit-link-web --target wasm32-unknown-unknown -- -D warnings
     bunx biome lint --error-on-warnings .
 
+# Build Adroit Link for the browser into packages/link/wasm.
+wasm:
+    cargo build -p adroit-link-web --target wasm32-unknown-unknown --release
+    wasm-bindgen --target web --out-dir packages/link/wasm \
+        target/wasm32-unknown-unknown/release/adroit_link_web.wasm
+
 # Type-check the TypeScript packages and the configs.
-typecheck:
+typecheck: wasm
     bunx tsc --noEmit -p .
 
 # Run the tests.
-test:
+test: wasm
     cargo test --workspace
     bunx vitest run
 

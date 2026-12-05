@@ -15,7 +15,7 @@ uuid = { version = "1.29.3", features = ["v7"] }
 tempfile.workspace = true
 sha2 = "0.11.3"
 hex = "0.4.3"
-adroit-link.workspace = true
+adroit-link = { workspace = true, features = ["native"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 

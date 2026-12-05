@@ -8,7 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-adroit-link.workspace = true
+adroit-link = { workspace = true, features = ["native"] }
 serde_json.workspace = true
 adroit-protocol.workspace = true
 adroit-server.workspace = true
