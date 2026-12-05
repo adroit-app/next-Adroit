@@ -7,7 +7,7 @@
 //! asking for a dropped number learns where the log now begins.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use adroit_protocol::session::Entry;
@@ -32,26 +32,35 @@ pub struct Log {
     entries: Vec<(Entry, u64)>,
     bytes: u64,
     last: u64,
+    /// Set while the file may end in a partial line that could not be cut
+    /// away; appending then would join the next entry to it.
+    broken: bool,
 }
 
 impl Log {
     /// Opens the log at `path`, creating it when missing, and keeps it to
     /// about `cap` bytes; the newest entry is kept whatever its size.
     pub fn open(path: PathBuf, cap: u64) -> io::Result<Self> {
+        let data = match fs::read(&path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
         let mut entries = Vec::new();
         let mut kept = 0u64;
-        if let Ok(file) = File::open(&path) {
-            for line in BufReader::new(file).split(b'\n') {
-                let line = line?;
-                // A line that does not parse is the one a crash tore, which
-                // can only be the last.
-                let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
-                    break;
-                };
-                let len = line.len() as u64 + 1;
-                kept += len;
-                entries.push((entry, len));
-            }
+        for line in data.split_inclusive(|&b| b == b'\n') {
+            // A line without its newline, or one that does not parse, is the
+            // one a crash tore, which can only be the last.
+            let Some(body) = line.strip_suffix(b"\n") else {
+                break;
+            };
+            let Ok(entry) = serde_json::from_slice::<Entry>(body) else {
+                break;
+            };
+            kept += line.len() as u64;
+            entries.push((entry, line.len() as u64));
+        }
+        if kept < data.len() as u64 {
             // Cut away a torn tail so the next append starts a line of its own.
             OpenOptions::new().write(true).open(&path)?.set_len(kept)?;
         }
@@ -64,6 +73,7 @@ impl Log {
             entries,
             bytes: kept,
             last,
+            broken: false,
         })
     }
 
@@ -74,13 +84,28 @@ impl Log {
             at,
             acp,
         };
+        if self.broken {
+            return Err(io::Error::other(
+                "the log ends in a partial entry that could not be cut away",
+            ));
+        }
         let line = line(&entry)?;
-        self.file.write_all(&line)?;
+        if let Err(e) = self.file.write_all(&line) {
+            // A part of the line may be written; cut it away, or the next
+            // entry would join it and both would be lost on the next open.
+            self.broken = true;
+            self.file.set_len(self.bytes)?;
+            self.broken = false;
+            return Err(e);
+        }
         self.last = entry.seq;
         self.bytes += line.len() as u64;
         self.entries.push((entry.clone(), line.len() as u64));
         if self.bytes > self.cap {
-            self.trim()?;
+            // The entry is logged whether or not the oldest ones can be
+            // dropped now; a log over its cap is tried again on the next
+            // append rather than reported as an entry that was not logged.
+            let _ = self.trim();
         }
         Ok(entry)
     }
@@ -102,23 +127,29 @@ impl Log {
         }
     }
 
+    /// Drops the oldest entries until the log is within its cap. What is held
+    /// in memory changes only once the file has: until then `bytes` must stay
+    /// the file's length, since a failed append cuts the file back to it.
     fn trim(&mut self) -> io::Result<()> {
         let mut drop = 0;
-        while self.bytes > self.cap && drop + 1 < self.entries.len() {
-            self.bytes -= self.entries[drop].1;
+        let mut bytes = self.bytes;
+        while bytes > self.cap && drop + 1 < self.entries.len() {
+            bytes -= self.entries[drop].1;
             drop += 1;
         }
-        self.entries.drain(..drop);
         // Written aside and renamed over, so a crash leaves either the old
         // log or the new one, never half of one.
         let temp = self.path.with_extension("jsonl.tmp");
         let mut out = File::create(&temp)?;
-        for (entry, _) in &self.entries {
+        for (entry, _) in &self.entries[drop..] {
             out.write_all(&line(entry)?)?;
         }
         out.sync_all()?;
+        let file = OpenOptions::new().append(true).open(&temp)?;
         fs::rename(&temp, &self.path)?;
-        self.file = OpenOptions::new().append(true).open(&self.path)?;
+        self.file = file;
+        self.entries.drain(..drop);
+        self.bytes = bytes;
         Ok(())
     }
 }
@@ -247,6 +278,48 @@ mod tests {
             seqs(&Log::open(path, u64::MAX).unwrap().since(1)),
             vec![1, 2]
         );
+    }
+
+    #[test]
+    fn a_whole_entry_missing_only_its_newline_is_torn_and_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let mut log = open(dir.path(), u64::MAX);
+        log.append(1, json!(1)).unwrap();
+        drop(log);
+        let whole = serde_json::to_vec(&Entry {
+            seq: 2,
+            at: 2,
+            acp: json!(2),
+        })
+        .unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(&whole)
+            .unwrap();
+
+        let mut log = open(dir.path(), u64::MAX);
+        log.append(3, json!(3)).unwrap();
+        log.append(4, json!(4)).unwrap();
+        drop(log);
+
+        assert_eq!(seqs(&open(dir.path(), u64::MAX).since(1)), vec![1, 2, 3]);
+        assert!(!fs::read(&path).unwrap().contains(&0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_that_exists_but_cannot_be_read_is_not_taken_for_a_new_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        open(dir.path(), u64::MAX).append(1, json!(1)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+
+        assert!(Log::open(path, u64::MAX).is_err());
     }
 
     #[test]
