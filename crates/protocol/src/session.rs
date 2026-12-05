@@ -67,6 +67,11 @@ pub enum SessionReply {
     Acp {
         acp: Value,
     },
+    /// The client answered the agent's request `id` after another client
+    /// had; the agent took the first answer, and this one went nowhere.
+    AlreadyAnswered {
+        id: Value,
+    },
 }
 
 #[cfg(test)]
@@ -85,6 +90,14 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<SessionRequest>(wire).unwrap(),
             request
+        );
+    }
+
+    #[test]
+    fn a_late_answer_names_the_request_it_came_too_late_for() {
+        round_trip_reply(
+            SessionReply::AlreadyAnswered { id: json!("p1") },
+            json!({"op": "already_answered", "id": "p1"}),
         );
     }
 
