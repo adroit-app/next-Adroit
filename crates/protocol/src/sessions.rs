@@ -13,6 +13,9 @@ pub enum SessionsRequest {
     /// Starts a session of `agent`, one of the agents the machine's settings
     /// name, working in `cwd`, an absolute path on the machine.
     Start { cwd: String, agent: String },
+    /// The list, then the list again each time it changes, until the client
+    /// ends the stream.
+    Watch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +85,11 @@ mod tests {
             },
             json!({"id": "s1", "cwd": "/src/adroit", "agent": "claude", "started": 1_700_000_000_000u64, "running": true, "waiting": false}),
         )
+    }
+
+    #[test]
+    fn watching_asks_for_nothing_more() {
+        round_trip_request(SessionsRequest::Watch, json!({"op": "watch"}));
     }
 
     #[test]

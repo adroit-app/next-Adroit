@@ -200,3 +200,57 @@ async fn a_sessions_request_that_does_not_read_is_reset() {
 
     assert!(matches!(recv(&mut stream).await, Err(Error::Reset(_))));
 }
+
+async fn next_list(stream: &mut adroit_link::Stream) -> Vec<adroit_protocol::sessions::Session> {
+    let message = recv(stream).await.unwrap().expect("the watch goes on");
+    let SessionsReply::Sessions { sessions } = serde_json::from_slice(&message).unwrap() else {
+        panic!("expected the list");
+    };
+    sessions
+}
+
+#[tokio::test]
+async fn a_watching_client_is_sent_the_list_then_each_change_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let host: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fake-host.pl"]
+        .iter()
+        .collect();
+    let agents = [(
+        "claude".to_string(),
+        Agent {
+            command: vec!["claude-acp".into()],
+            acp_sdk: "5.6.1".into(),
+        },
+    )]
+    .into();
+    tokio::spawn(serve(Config {
+        host: vec!["perl".into(), host.display().to_string()],
+        agents,
+        ..config(&state)
+    }));
+    let connection = link(&state).await;
+    let mut watch = connection.open("sessions").unwrap();
+    watch
+        .send(serde_json::to_vec(&SessionsRequest::Watch).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(next_list(&mut watch).await, vec![]);
+
+    let SessionsReply::Started { session } = ask(
+        &connection,
+        SessionsRequest::Start {
+            cwd: dir.path().display().to_string(),
+            agent: "claude".into(),
+        },
+    )
+    .await
+    else {
+        panic!("expected started");
+    };
+    assert_eq!(next_list(&mut watch).await, vec![session.clone()]);
+
+    std::fs::remove_file(state.join("sessions").join(format!("{}.sock", session.id))).unwrap();
+    let after = next_list(&mut watch).await;
+    assert!(!after[0].running);
+}

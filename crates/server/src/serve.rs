@@ -26,9 +26,13 @@ use tokio::net::{TcpListener, UnixListener};
 
 use crate::relay::{relay, socket_for};
 use crate::sessions::{Agent, Sessions};
+use adroit_protocol::sessions::SessionsRequest;
 
 /// How long a browser has to finish its WebSocket upgrade.
 const UPGRADE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How often a watch looks at the sessions again.
+const WATCH: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The folder in `state` that holds the copies of the program session hosts
 /// run from.
@@ -183,12 +187,7 @@ async fn route(mut connection: Connection, shared: Arc<Shared>, origin: Origin) 
 
 async fn answer(stream: Stream, shared: &Shared, origin: Origin) {
     match stream.name() {
-        "sessions" => {
-            answer_once(stream, async |request| {
-                shared.sessions.answer(request).await
-            })
-            .await;
-        }
+        "sessions" => answer_sessions(stream, &shared.sessions).await,
         // Pairing admits devices, so only the machine's own user decides it.
         "pairing" if origin == Origin::SameUser => {
             answer_once(stream, async |request| {
@@ -204,6 +203,48 @@ async fn answer(stream: Stream, shared: &Shared, origin: Origin) {
             }
             None => stream.reset("this server serves no such stream"),
         },
+    }
+}
+
+/// Answers a `sessions` stream: one request and its answer, or a watch that
+/// sends the list each time it changes until the client ends the stream.
+async fn answer_sessions(mut stream: Stream, sessions: &Sessions) {
+    let Ok(Some(message)) = stream.recv().await else {
+        return;
+    };
+    let Ok(request) = serde_json::from_slice::<SessionsRequest>(&message) else {
+        stream.reset("the request does not read");
+        return;
+    };
+    if request != SessionsRequest::Watch {
+        send(&stream, &sessions.answer(request).await).await;
+        stream.finish();
+        return;
+    }
+    // Polled rather than told: whether a host waits, and whether it still
+    // runs, is known only to the host, and a host can end with no word to
+    // the server.
+    let mut last = None;
+    loop {
+        let reply = sessions.answer(SessionsRequest::List).await;
+        if last.as_ref() != Some(&reply) {
+            if !send(&stream, &reply).await {
+                return;
+            }
+            last = Some(reply);
+        }
+        tokio::select! {
+            // The client ends the watch by ending or resetting its side.
+            _ = stream.recv() => return,
+            _ = tokio::time::sleep(WATCH) => {}
+        }
+    }
+}
+
+async fn send(stream: &Stream, reply: &impl Serialize) -> bool {
+    match serde_json::to_vec(reply) {
+        Ok(reply) => stream.send(reply).await.is_ok(),
+        Err(_) => false,
     }
 }
 

@@ -61,7 +61,8 @@ struct Record {
 impl Sessions {
     pub async fn answer(&self, request: SessionsRequest) -> SessionsReply {
         match request {
-            SessionsRequest::List => match self.list().await {
+            // A watch is answered first with the list; serve sends the rest.
+            SessionsRequest::List | SessionsRequest::Watch => match self.list().await {
                 Ok(sessions) => SessionsReply::Sessions { sessions },
                 Err(e) => SessionsReply::Refused {
                     reason: format!("the sessions could not be read: {e}"),
