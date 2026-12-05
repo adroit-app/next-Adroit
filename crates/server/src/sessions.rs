@@ -6,7 +6,7 @@
 //! runs while its host listens; the host is started in a process group of
 //! its own, so it outlives the server that started it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,9 @@ struct Record {
     cwd: String,
     agent: String,
     started: u64,
+    /// The program its host runs from.
+    #[serde(default)]
+    host: String,
 }
 
 impl Sessions {
@@ -73,6 +76,29 @@ impl Sessions {
 
     /// Every session recorded, in the order they started.
     pub async fn list(&self) -> io::Result<Vec<Session>> {
+        let mut sessions: Vec<Session> = self
+            .statuses()
+            .await?
+            .into_iter()
+            .map(|(record, status)| session(record, status))
+            .collect();
+        sessions.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
+        Ok(sessions)
+    }
+
+    /// The programs the running sessions' hosts run from.
+    pub async fn running_hosts(&self) -> io::Result<BTreeSet<PathBuf>> {
+        Ok(self
+            .statuses()
+            .await?
+            .into_iter()
+            .filter(|(_, status)| status.is_some())
+            .map(|(record, _)| PathBuf::from(record.host))
+            .collect())
+    }
+
+    /// Every session recorded, with what its host tells of itself.
+    async fn statuses(&self) -> io::Result<Vec<(Record, Option<bool>)>> {
         let mut records = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let path = entry?.path();
@@ -91,11 +117,12 @@ impl Sessions {
         let mut asking = tokio::task::JoinSet::new();
         for record in records {
             let socket = self.socket(&record.id);
-            asking.spawn(async move { session(record, status(&socket).await) });
+            asking.spawn(async move {
+                let status = status(&socket).await;
+                (record, status)
+            });
         }
-        let mut sessions = asking.join_all().await;
-        sessions.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
-        Ok(sessions)
+        Ok(asking.join_all().await)
     }
 
     /// Starts a session of `agent` in `cwd`, and answers once its host
@@ -117,6 +144,7 @@ impl Sessions {
             cwd: cwd.to_string(),
             agent: agent.to_string(),
             started: now(),
+            host: self.host.first().cloned().unwrap_or_default(),
         };
         let result = self.launch(&record, found).await;
         if let Err(reason) = result {

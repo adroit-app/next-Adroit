@@ -8,7 +8,8 @@
 //!   user's clients to read;
 //! - `peers.json`, the devices it knows;
 //! - `link.sock`, where this user's clients link;
-//! - `sessions/`, each running session's host socket and log.
+//! - `sessions/`, each running session's host socket and log;
+//! - `hosts/`, the copies of the program session hosts run from.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -28,6 +29,12 @@ use crate::sessions::{Agent, Sessions};
 
 /// How long a browser has to finish its WebSocket upgrade.
 const UPGRADE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The folder in `state` that holds the copies of the program session hosts
+/// run from.
+pub fn hosts_in(state: &Path) -> PathBuf {
+    state.join("hosts")
+}
 
 /// The folder in `state` that holds the session hosts' sockets and logs.
 pub fn sessions_in(state: &Path) -> PathBuf {
@@ -80,6 +87,12 @@ pub async fn serve(config: Config) -> io::Result<()> {
             agents: config.agents,
         },
     });
+    // Copies no running host uses and that will start no new one go; the
+    // copy of an updated program's predecessor stays while a session it
+    // hosts runs.
+    let mut keep = shared.sessions.running_hosts().await?;
+    keep.extend(shared.sessions.host.first().map(PathBuf::from));
+    crate::hosts::sweep(&hosts_in(&state), &keep)?;
     let local = {
         let shared = shared.clone();
         async move {

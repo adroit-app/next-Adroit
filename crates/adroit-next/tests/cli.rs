@@ -103,9 +103,17 @@ async fn a_client_reaches_a_session_host_through_the_server() {
 
 async fn link(state: &Path) -> adroit_link::Connection {
     wait_for(&state.join(local::SOCKET_FILE)).await;
-    let stream = UnixStream::connect(state.join(local::SOCKET_FILE))
-        .await
-        .unwrap();
+    // A server that was just restarted may not listen yet on the socket its
+    // predecessor left.
+    let mut stream = None;
+    for _ in 0..250 {
+        if let Ok(connected) = UnixStream::connect(state.join(local::SOCKET_FILE)).await {
+            stream = Some(connected);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stream = stream.expect("the server listens");
     let (read, write) = byte_stream(stream);
     connect(
         read,
@@ -352,4 +360,85 @@ async fn a_session_whose_agent_asks_for_permission_is_listed_as_waiting_until_an
         .unwrap();
     next(&mut stream).await;
     assert!(!waiting().await);
+}
+
+#[tokio::test]
+async fn a_session_host_runs_from_a_copy_that_outlives_a_restart_while_stale_copies_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let agent: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "session-host",
+        "tests",
+        "fake-agent.pl",
+    ]
+    .iter()
+    .collect();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "[agents.fake]\ncommand = [\"perl\", {:?}]\nacp_sdk = \"test\"\n",
+            agent.display().to_string()
+        ),
+    )
+    .unwrap();
+    let serve = || {
+        adroit_next(&[
+            "serve",
+            "--no-listen",
+            "--no-listen-web",
+            "--state",
+            state.to_str().unwrap(),
+            "--settings",
+            settings.to_str().unwrap(),
+        ])
+    };
+    let server = serve();
+    let connection = link(&state).await;
+    let mut stream = connection.open("sessions").unwrap();
+    stream
+        .send(
+            serde_json::to_vec(&SessionsRequest::Start {
+                cwd: dir.path().display().to_string(),
+                agent: "fake".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let SessionsReply::Started { session } =
+        serde_json::from_slice(&next(&mut stream).await).unwrap()
+    else {
+        panic!("expected started");
+    };
+    let record: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(state.join("sessions").join(format!("{}.json", session.id))).unwrap(),
+    )
+    .unwrap();
+    let copy = PathBuf::from(record["host"].as_str().unwrap());
+    assert!(copy.starts_with(state.join("hosts")), "{}", copy.display());
+    let stale = state.join("hosts").join("stale");
+    std::fs::create_dir(&stale).unwrap();
+    std::fs::write(stale.join("adroit-next"), "old").unwrap();
+    drop(connection);
+    drop(server);
+
+    let _server = serve();
+    let connection = link(&state).await;
+
+    let mut stream = connection.open("sessions").unwrap();
+    stream
+        .send(serde_json::to_vec(&SessionsRequest::List).unwrap())
+        .await
+        .unwrap();
+    let SessionsReply::Sessions { sessions } =
+        serde_json::from_slice(&next(&mut stream).await).unwrap()
+    else {
+        panic!("expected the list");
+    };
+    assert!(sessions[0].running, "the session outlives its server");
+    assert!(copy.exists());
+    assert!(!stale.exists());
 }

@@ -155,10 +155,15 @@ fn run(command: Command) -> Result<(), String> {
             };
             let tcp = bind(listen, no_listen)?;
             let web = bind(listen_web, no_listen_web)?;
+            // Hosts run from a copy kept per version, so updating this
+            // program leaves the hosts that run untouched.
+            let program =
+                adroit_server::hosts::install(&exe, &adroit_server::serve::hosts_in(&state))
+                    .map_err(|e| format!("cannot copy {} for session hosts: {e}", exe.display()))?;
             runtime
                 .block_on(adroit_server::serve::serve(adroit_server::serve::Config {
                     state,
-                    host: vec![exe.display().to_string(), "session-host".into()],
+                    host: vec![program.display().to_string(), "session-host".into()],
                     agents: settings.agents,
                     tcp,
                     web,
