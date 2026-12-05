@@ -1,11 +1,12 @@
 //! A machine's server: it admits this user's clients on the socket in its
-//! state folder and routes each stream they open.
+//! state folder, and paired devices over TCP, and routes each stream they
+//! open.
 //!
 //! What lives in the state folder:
 //!
 //! - `key`, the server's key, and `server.json`, its fingerprint for this
 //!   user's clients to read;
-//! - `peers.json`, the clients it knows;
+//! - `peers.json`, the devices it knows;
 //! - `link.sock`, where this user's clients link;
 //! - `sessions/`, each running session's host socket and log.
 
@@ -14,9 +15,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use adroit_link::{Accepted, Connection, Identity, PeerFile, Server, Stream, byte_stream, local};
-use adroit_protocol::sessions::SessionsRequest;
-use tokio::net::UnixListener;
+use adroit_link::{
+    Accepted, Connection, Identity, Origin, PeerFile, Server, Stream, WireRead, WireWrite,
+    byte_stream, local,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio::net::{TcpListener, UnixListener};
 
 use crate::relay::{relay, socket_for};
 use crate::sessions::{Agent, Sessions};
@@ -26,13 +31,28 @@ pub fn sessions_in(state: &Path) -> PathBuf {
     state.join("sessions")
 }
 
-/// Serves from `state` until the listening socket fails. Sessions are
-/// started with `agents`, each in a session host that `host` runs.
-pub async fn serve(
-    state: PathBuf,
-    host: Vec<String>,
-    agents: BTreeMap<String, Agent>,
-) -> io::Result<()> {
+pub struct Config {
+    /// The server's state folder.
+    pub state: PathBuf,
+    /// The program that runs one session host, and the arguments before its
+    /// own.
+    pub host: Vec<String>,
+    /// The agents sessions can be started with, by name.
+    pub agents: BTreeMap<String, Agent>,
+    /// Where paired devices link, if anywhere.
+    pub tcp: Option<std::net::TcpListener>,
+}
+
+/// What every link is served with.
+struct Shared {
+    server: Server,
+    peers: Arc<PeerFile>,
+    sessions: Sessions,
+}
+
+/// Serves until a listening socket fails.
+pub async fn serve(config: Config) -> io::Result<()> {
+    let state = config.state;
     private_dir(&state)?;
     private_dir(&sessions_in(&state))?;
     let identity = Identity::load_or_create(state.join("key")).map_err(io::Error::other)?;
@@ -43,60 +63,107 @@ pub async fn serve(
     let socket = state.join(local::SOCKET_FILE);
     // A socket left behind by a server that is gone would refuse the bind.
     let _ = std::fs::remove_file(&socket);
-    let listener = UnixListener::bind(&socket)?;
-    let server = Arc::new(Server::new(identity, peers));
-    let sessions = Arc::new(Sessions {
-        dir: sessions_in(&state),
-        host,
-        agents,
+    let unix = UnixListener::bind(&socket)?;
+    let tcp = match config.tcp {
+        Some(tcp) => {
+            tcp.set_nonblocking(true)?;
+            Some(TcpListener::from_std(tcp)?)
+        }
+        None => None,
+    };
+    let shared = Arc::new(Shared {
+        server: Server::new(identity, peers.clone()),
+        peers,
+        sessions: Sessions {
+            dir: sessions_in(&state),
+            host: config.host,
+            agents: config.agents,
+        },
     });
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let server = server.clone();
-        let sessions = sessions.clone();
-        tokio::spawn(async move {
-            let Ok(origin) = local::origin_of(&stream) else {
-                return;
-            };
-            let (read, write) = byte_stream(stream);
-            if let Ok(Accepted::Link(connection)) = server.accept(read, write, origin).await {
-                route(connection, sessions).await;
+    let local = {
+        let shared = shared.clone();
+        async move {
+            loop {
+                let (stream, _) = unix.accept().await?;
+                let Ok(origin) = local::origin_of(&stream) else {
+                    continue;
+                };
+                let (read, write) = byte_stream(stream);
+                tokio::spawn(admit(shared.clone(), read, write, origin));
             }
-        });
+        }
+    };
+    let remote = async move {
+        let Some(tcp) = tcp else {
+            return std::future::pending().await;
+        };
+        loop {
+            let (stream, _) = tcp.accept().await?;
+            let (read, write) = byte_stream(stream);
+            tokio::spawn(admit(shared.clone(), read, write, Origin::Elsewhere));
+        }
+    };
+    tokio::select! {
+        result = local => result,
+        result = remote => result,
+    }
+}
+
+async fn admit<R: WireRead, W: WireWrite>(shared: Arc<Shared>, read: R, write: W, origin: Origin) {
+    // A link that paired has done what it came for; the device links again
+    // with its key.
+    if let Ok(Accepted::Link(connection)) = shared.server.accept(read, write, origin).await {
+        route(connection, shared, origin).await;
     }
 }
 
 /// Answers every stream the client opens on `connection`, until it closes.
-async fn route(mut connection: Connection, sessions: Arc<Sessions>) {
+async fn route(mut connection: Connection, shared: Arc<Shared>, origin: Origin) {
     while let Some(stream) = connection.accept().await {
-        let sessions = sessions.clone();
-        tokio::spawn(async move { answer(stream, &sessions).await });
+        let shared = shared.clone();
+        tokio::spawn(async move { answer(stream, &shared, origin).await });
     }
 }
 
-async fn answer(stream: Stream, sessions: &Sessions) {
-    if stream.name() == "sessions" {
-        return answer_sessions(stream, sessions).await;
-    }
-    match socket_for(&sessions.dir, stream.name()) {
-        // The relay resets the stream itself when the session is not running.
-        Some(socket) => {
-            let _ = relay(stream, &socket).await;
+async fn answer(stream: Stream, shared: &Shared, origin: Origin) {
+    match stream.name() {
+        "sessions" => {
+            answer_once(stream, async |request| {
+                shared.sessions.answer(request).await
+            })
+            .await;
         }
-        None => stream.reset("this server serves no such stream"),
+        // Pairing admits devices, so only the machine's own user decides it.
+        "pairing" if origin == Origin::SameUser => {
+            answer_once(stream, async |request| {
+                crate::pairing::answer(shared.server.pairing(), &shared.peers, request).await
+            })
+            .await;
+        }
+        name => match socket_for(&shared.sessions.dir, name) {
+            // The relay resets the stream itself when the session is not
+            // running.
+            Some(socket) => {
+                let _ = relay(stream, &socket).await;
+            }
+            None => stream.reset("this server serves no such stream"),
+        },
     }
 }
 
-/// Answers the one request a `sessions` stream carries, and ends it.
-async fn answer_sessions(mut stream: Stream, sessions: &Sessions) {
+/// Answers the one request a stream carries, and ends it.
+async fn answer_once<Request: DeserializeOwned, Reply: Serialize>(
+    mut stream: Stream,
+    answer: impl AsyncFnOnce(Request) -> Reply,
+) {
     let Ok(Some(message)) = stream.recv().await else {
         return;
     };
-    let Ok(request) = serde_json::from_slice::<SessionsRequest>(&message) else {
+    let Ok(request) = serde_json::from_slice::<Request>(&message) else {
         stream.reset("the request does not read");
         return;
     };
-    let reply = sessions.answer(request).await;
+    let reply = answer(request).await;
     if let Ok(reply) = serde_json::to_vec(&reply) {
         let _ = stream.send(reply).await;
     }

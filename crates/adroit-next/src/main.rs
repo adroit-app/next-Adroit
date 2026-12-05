@@ -92,7 +92,12 @@ fn main() -> ExitCode {
                 Ok(exe) => vec![exe.display().to_string(), "session-host".into()],
                 Err(e) => return fail(&e),
             };
-            runtime.block_on(adroit_server::serve::serve(state, host, settings.agents))
+            runtime.block_on(adroit_server::serve::serve(adroit_server::serve::Config {
+                state,
+                host,
+                agents: settings.agents,
+                tcp: None,
+            }))
         }
         Command::SessionHost {
             socket,

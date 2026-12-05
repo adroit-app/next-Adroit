@@ -7,9 +7,9 @@ use std::time::Duration;
 use adroit_link::{Connection, Error, Identity, byte_stream, connect, local};
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
 use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
-use adroit_server::serve::serve;
+use adroit_server::serve::{Config, serve};
 use adroit_server::sessions::Agent;
-use adroit_session_host::run::{Config, run};
+use adroit_session_host::run::{Config as HostConfig, run};
 use tokio::net::UnixStream;
 
 fn start_host(sessions: &Path, id: &str) {
@@ -23,7 +23,7 @@ fn start_host(sessions: &Path, id: &str) {
     .iter()
     .collect();
     std::fs::create_dir_all(sessions).unwrap();
-    tokio::spawn(run(Config {
+    tokio::spawn(run(HostConfig {
         socket: sessions.join(format!("{id}.sock")),
         log: sessions.join(format!("{id}.jsonl")),
         cap: u64::MAX,
@@ -34,6 +34,15 @@ fn start_host(sessions: &Path, id: &str) {
             sdk: "test".into(),
         },
     }));
+}
+
+fn config(state: &Path) -> Config {
+    Config {
+        state: state.to_path_buf(),
+        host: vec![],
+        agents: Default::default(),
+        tcp: None,
+    }
 }
 
 async fn wait_for(path: &Path) {
@@ -68,7 +77,7 @@ async fn recv(stream: &mut adroit_link::Stream) -> Result<Option<Vec<u8>>, Error
 async fn a_client_of_this_user_reaches_a_running_session_with_no_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    tokio::spawn(serve(config(&state)));
     start_host(&state.join("sessions"), "s1");
     wait_for(&state.join("sessions").join("s1.sock")).await;
 
@@ -88,7 +97,7 @@ async fn a_client_of_this_user_reaches_a_running_session_with_no_pairing() {
 async fn a_stream_for_a_session_that_is_not_running_is_reset() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    tokio::spawn(serve(config(&state)));
 
     let connection = link(&state).await;
     let mut stream = connection.open("session/gone").unwrap();
@@ -100,7 +109,7 @@ async fn a_stream_for_a_session_that_is_not_running_is_reset() {
 async fn a_stream_the_server_does_not_serve_is_reset() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    tokio::spawn(serve(config(&state)));
 
     let connection = link(&state).await;
     let mut stream = connection.open("nonsense").unwrap();
@@ -114,7 +123,7 @@ async fn the_state_folder_is_this_user_s_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    tokio::spawn(serve(config(&state)));
     wait_for(&state.join(local::SOCKET_FILE)).await;
 
     let mode = std::fs::metadata(&state).unwrap().permissions().mode();
@@ -150,11 +159,11 @@ async fn a_client_starts_a_session_then_finds_it_in_the_list() {
         },
     )]
     .into();
-    tokio::spawn(serve(
-        state.clone(),
-        vec!["perl".into(), host.display().to_string()],
+    tokio::spawn(serve(Config {
+        host: vec!["perl".into(), host.display().to_string()],
         agents,
-    ));
+        ..config(&state)
+    }));
     let connection = link(&state).await;
 
     let started = ask(
@@ -181,7 +190,7 @@ async fn a_client_starts_a_session_then_finds_it_in_the_list() {
 async fn a_sessions_request_that_does_not_read_is_reset() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    tokio::spawn(serve(config(&state)));
     let connection = link(&state).await;
     let mut stream = connection.open("sessions").unwrap();
 
