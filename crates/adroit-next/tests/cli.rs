@@ -268,3 +268,88 @@ async fn a_stopped_session_is_listed_as_not_running() {
     }
     assert!(!running);
 }
+
+#[tokio::test]
+async fn a_session_whose_agent_asks_for_permission_is_listed_as_waiting_until_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let agent: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "session-host",
+        "tests",
+        "fake-agent.pl",
+    ]
+    .iter()
+    .collect();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "[agents.fake]\ncommand = [\"perl\", {:?}]\nacp_sdk = \"test\"\n",
+            agent.display().to_string()
+        ),
+    )
+    .unwrap();
+    let _server = adroit_next(&[
+        "serve",
+        "--no-listen",
+        "--no-listen-web",
+        "--state",
+        state.to_str().unwrap(),
+        "--settings",
+        settings.to_str().unwrap(),
+    ]);
+    let connection = link(&state).await;
+    let ask = async |request: SessionsRequest| -> SessionsReply {
+        let mut stream = connection.open("sessions").unwrap();
+        stream
+            .send(serde_json::to_vec(&request).unwrap())
+            .await
+            .unwrap();
+        serde_json::from_slice(&next(&mut stream).await).unwrap()
+    };
+    let waiting = async || -> bool {
+        let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+            panic!("expected the list");
+        };
+        sessions[0].waiting
+    };
+    let SessionsReply::Started { session } = ask(SessionsRequest::Start {
+        cwd: dir.path().display().to_string(),
+        agent: "fake".into(),
+    })
+    .await
+    else {
+        panic!("expected started");
+    };
+    assert!(!session.waiting);
+    let mut stream = connection.open(format!("session/{}", session.id)).unwrap();
+    let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
+    stream
+        .send(send(SessionRequest::Subscribe { from: 1 }))
+        .await
+        .unwrap();
+    next(&mut stream).await;
+    next(&mut stream).await;
+    stream
+        .send(send(SessionRequest::Acp {
+            acp: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
+        }))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        next(&mut stream).await;
+    }
+
+    assert!(waiting().await);
+
+    stream
+        .send(send(SessionRequest::Acp {
+            acp: serde_json::json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected"}}}),
+        }))
+        .await
+        .unwrap();
+    next(&mut stream).await;
+    assert!(!waiting().await);
+}

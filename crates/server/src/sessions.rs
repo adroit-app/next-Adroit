@@ -13,12 +13,18 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use adroit_protocol::session::{SessionReply, SessionRequest};
 use adroit_protocol::sessions::{Session, SessionsReply, SessionsRequest};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::process::Command;
 
 /// How long a starting host has to listen before the start is given up.
 const START: Duration = Duration::from_secs(10);
+
+/// How long a host has to tell whether its agent waits.
+const STATUS: Duration = Duration::from_secs(1);
 
 /// An agent the machine's settings name.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -52,7 +58,7 @@ struct Record {
 impl Sessions {
     pub async fn answer(&self, request: SessionsRequest) -> SessionsReply {
         match request {
-            SessionsRequest::List => match self.list() {
+            SessionsRequest::List => match self.list().await {
                 Ok(sessions) => SessionsReply::Sessions { sessions },
                 Err(e) => SessionsReply::Refused {
                     reason: format!("the sessions could not be read: {e}"),
@@ -66,8 +72,8 @@ impl Sessions {
     }
 
     /// Every session recorded, in the order they started.
-    pub fn list(&self) -> io::Result<Vec<Session>> {
-        let mut sessions = Vec::new();
+    pub async fn list(&self) -> io::Result<Vec<Session>> {
+        let mut records = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let path = entry?.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -78,8 +84,16 @@ impl Sessions {
             let Ok(record) = serde_json::from_slice::<Record>(&std::fs::read(&path)?) else {
                 continue;
             };
-            sessions.push(self.session(record));
+            records.push(record);
         }
+        // Asked of every host at once, so one that is slow to answer holds
+        // the list up by its own time, not by the sum of all of theirs.
+        let mut asking = tokio::task::JoinSet::new();
+        for record in records {
+            let socket = self.socket(&record.id);
+            asking.spawn(async move { session(record, status(&socket).await) });
+        }
+        let mut sessions = asking.join_all().await;
         sessions.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
         Ok(sessions)
     }
@@ -109,7 +123,8 @@ impl Sessions {
             self.forget(&record.id);
             return Err(reason);
         }
-        Ok(self.session(record))
+        let status = status(&self.socket(&record.id)).await;
+        Ok(session(record, status))
     }
 
     async fn launch(&self, record: &Record, agent: &Agent) -> Result<(), String> {
@@ -177,16 +192,47 @@ impl Sessions {
         }
     }
 
-    fn session(&self, record: Record) -> Session {
-        let running = listens(&self.dir.join(format!("{}.sock", record.id)));
-        Session {
-            id: record.id,
-            cwd: record.cwd,
-            agent: record.agent,
-            started: record.started,
-            running,
-        }
+    fn socket(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.sock"))
     }
+}
+
+/// What a host told of itself: `None` when none listens, and whether its
+/// agent waits when one does.
+fn session(record: Record, status: Option<bool>) -> Session {
+    Session {
+        id: record.id,
+        cwd: record.cwd,
+        agent: record.agent,
+        started: record.started,
+        running: status.is_some(),
+        waiting: status.unwrap_or(false),
+    }
+}
+
+/// Asks the host listening on `socket` whether its agent waits on the user;
+/// `None` when no host listens there. A host that listens but does not
+/// answer in time is running, and taken for one that does not wait.
+async fn status(socket: &Path) -> Option<bool> {
+    let stream = UnixStream::connect(socket).await.ok()?;
+    let asked = async {
+        let (read, mut write) = stream.into_split();
+        let mut line = serde_json::to_vec(&SessionRequest::Status).ok()?;
+        line.push(b'\n');
+        write.write_all(&line).await.ok()?;
+        let line = BufReader::new(read).lines().next_line().await.ok()??;
+        match serde_json::from_str(&line).ok()? {
+            SessionReply::Status { waiting, .. } => Some(waiting),
+            _ => None,
+        }
+    };
+    Some(
+        tokio::time::timeout(STATUS, asked)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false),
+    )
 }
 
 /// Whether a session host listens on `socket`.
@@ -282,7 +328,7 @@ mod tests {
         let first = sessions.start(&cwd, "claude").await.unwrap();
         let second = sessions.start(&cwd, "claude").await.unwrap();
 
-        let list = sessions.list().unwrap();
+        let list = sessions.list().await.unwrap();
 
         assert_eq!(list, vec![first, second]);
     }
@@ -293,7 +339,7 @@ mod tests {
         let session = sessions.start(&workspace(&dir), "claude").await.unwrap();
         std::fs::remove_file(sessions.dir.join(format!("{}.sock", session.id))).unwrap();
 
-        let list = sessions.list().unwrap();
+        let list = sessions.list().await.unwrap();
 
         assert!(!list[0].running);
     }
@@ -308,7 +354,7 @@ mod tests {
             .unwrap_err();
 
         assert!(refusal.contains("nobody"), "{refusal}");
-        assert_eq!(sessions.list().unwrap(), vec![]);
+        assert_eq!(sessions.list().await.unwrap(), vec![]);
     }
 
     #[tokio::test]
@@ -324,7 +370,7 @@ mod tests {
         ] {
             assert!(sessions.start(&cwd, "claude").await.is_err(), "{cwd}");
         }
-        assert_eq!(sessions.list().unwrap(), vec![]);
+        assert_eq!(sessions.list().await.unwrap(), vec![]);
     }
 
     #[tokio::test]
@@ -343,7 +389,7 @@ mod tests {
             .unwrap_err();
 
         assert!(refusal.contains("the agent is not installed"), "{refusal}");
-        assert_eq!(sessions.list().unwrap(), vec![]);
+        assert_eq!(sessions.list().await.unwrap(), vec![]);
     }
 
     #[tokio::test]

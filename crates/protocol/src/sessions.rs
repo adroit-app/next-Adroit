@@ -43,6 +43,9 @@ pub struct Session {
     pub started: u64,
     /// Whether its session host is running, so its stream can be opened.
     pub running: bool,
+    /// Whether its agent waits on the user: a permission to give or a
+    /// question to answer. Never so for a session that is not running.
+    pub waiting: bool,
 }
 
 #[cfg(test)]
@@ -75,8 +78,9 @@ mod tests {
                 agent: "claude".into(),
                 started: 1_700_000_000_000,
                 running: true,
+                waiting: false,
             },
-            json!({"id": "s1", "cwd": "/src/adroit", "agent": "claude", "started": 1_700_000_000_000u64, "running": true}),
+            json!({"id": "s1", "cwd": "/src/adroit", "agent": "claude", "started": 1_700_000_000_000u64, "running": true, "waiting": false}),
         )
     }
 
