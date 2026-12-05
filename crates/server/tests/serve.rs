@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use adroit_link::{Connection, Error, Identity, byte_stream, connect, local};
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
+use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
 use adroit_server::serve::serve;
+use adroit_server::sessions::Agent;
 use adroit_session_host::run::{Config, run};
 use tokio::net::UnixStream;
 
@@ -66,7 +68,7 @@ async fn recv(stream: &mut adroit_link::Stream) -> Result<Option<Vec<u8>>, Error
 async fn a_client_of_this_user_reaches_a_running_session_with_no_pairing() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone()));
+    tokio::spawn(serve(state.clone(), vec![], Default::default()));
     start_host(&state.join("sessions"), "s1");
     wait_for(&state.join("sessions").join("s1.sock")).await;
 
@@ -86,7 +88,7 @@ async fn a_client_of_this_user_reaches_a_running_session_with_no_pairing() {
 async fn a_stream_for_a_session_that_is_not_running_is_reset() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone()));
+    tokio::spawn(serve(state.clone(), vec![], Default::default()));
 
     let connection = link(&state).await;
     let mut stream = connection.open("session/gone").unwrap();
@@ -98,7 +100,7 @@ async fn a_stream_for_a_session_that_is_not_running_is_reset() {
 async fn a_stream_the_server_does_not_serve_is_reset() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone()));
+    tokio::spawn(serve(state.clone(), vec![], Default::default()));
 
     let connection = link(&state).await;
     let mut stream = connection.open("nonsense").unwrap();
@@ -112,9 +114,78 @@ async fn the_state_folder_is_this_user_s_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
-    tokio::spawn(serve(state.clone()));
+    tokio::spawn(serve(state.clone(), vec![], Default::default()));
     wait_for(&state.join(local::SOCKET_FILE)).await;
 
     let mode = std::fs::metadata(&state).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
+}
+
+async fn ask(connection: &Connection, request: SessionsRequest) -> SessionsReply {
+    let mut stream = connection.open("sessions").unwrap();
+    stream
+        .send(serde_json::to_vec(&request).unwrap())
+        .await
+        .unwrap();
+    let reply = serde_json::from_slice(&recv(&mut stream).await.unwrap().unwrap()).unwrap();
+    assert!(
+        matches!(recv(&mut stream).await, Ok(None)),
+        "the stream ends"
+    );
+    reply
+}
+
+#[tokio::test]
+async fn a_client_starts_a_session_then_finds_it_in_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let host: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "fake-host.pl"]
+        .iter()
+        .collect();
+    let agents = [(
+        "claude".to_string(),
+        Agent {
+            command: vec!["claude-acp".into()],
+            acp_sdk: "5.6.1".into(),
+        },
+    )]
+    .into();
+    tokio::spawn(serve(
+        state.clone(),
+        vec!["perl".into(), host.display().to_string()],
+        agents,
+    ));
+    let connection = link(&state).await;
+
+    let started = ask(
+        &connection,
+        SessionsRequest::Start {
+            cwd: dir.path().display().to_string(),
+            agent: "claude".into(),
+        },
+    )
+    .await;
+    let SessionsReply::Started { session } = started else {
+        panic!("expected started, got {started:?}");
+    };
+
+    assert_eq!(
+        ask(&connection, SessionsRequest::List).await,
+        SessionsReply::Sessions {
+            sessions: vec![session]
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_sessions_request_that_does_not_read_is_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    tokio::spawn(serve(state.clone(), vec![], Default::default()));
+    let connection = link(&state).await;
+    let mut stream = connection.open("sessions").unwrap();
+
+    stream.send(b"nonsense").await.unwrap();
+
+    assert!(matches!(recv(&mut stream).await, Err(Error::Reset(_))));
 }

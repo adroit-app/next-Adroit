@@ -8,11 +8,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+adroit-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1.29.3", features = ["v7"] }
 adroit-link.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-adroit-protocol.workspace = true
 adroit-session-host.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true

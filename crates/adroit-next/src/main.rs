@@ -67,7 +67,11 @@ fn main() -> ExitCode {
                 eprintln!("adroit-next: no state folder: set HOME or pass --state");
                 return ExitCode::FAILURE;
             };
-            runtime.block_on(adroit_server::serve::serve(state))
+            runtime.block_on(adroit_server::serve::serve(
+                state,
+                Vec::new(),
+                Default::default(),
+            ))
         }
         Command::SessionHost {
             socket,
