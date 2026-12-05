@@ -1,0 +1,18 @@
+[package]
+name = "adroit-server"
+description = "What a machine serves over Adroit Link: its sessions, reached through their session hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+adroit-link.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+adroit-protocol.workspace = true
+adroit-session-host.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
