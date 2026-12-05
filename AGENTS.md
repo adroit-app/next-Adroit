@@ -1,0 +1,92 @@
+# Adroit
+
+Drive any coding agent over ACP, from the desktop, a browser or an iPhone.
+
+This repository is `next-Adroit`, the rebuild of Adroit on the Agent Client
+Protocol. It becomes `Adroit` once it does everything the current Adroit
+does. Until then it runs beside the current Adroit and must not collide with
+it: the binary is `adroit-next`, its state lives under `adroit-next`, and it
+listens on its own port.
+
+## How it is built
+
+- **Test first.** Red → green → refactor. Write the failing test before the
+  code that makes it pass.
+- **Each layer holds one thing.** Put a fact in the one layer that owns it,
+  and nowhere else.
+
+  | Layer | Holds |
+  | --- | --- |
+  | `docs/concept.md` | what this is and for whom |
+  | `docs/adr/` | one decision and why it was made |
+  | `docs/spec/` | the behaviour users and other components can rely on |
+  | Tests | the details that pin the behaviour down: rules, boundaries, tables |
+  | Code | how it is done |
+  | Commits | why a change was made |
+  | Comments | why it is not done another way |
+
+  Before writing, fixing or reviewing a record, read `docs/adr/README.md`;
+  before writing, fixing or reviewing a spec, read `docs/spec/README.md`.
+  Follow their writing order.
+- **Dependencies are current.** Before adding or bumping one, look up its
+  latest release in the registry. Do not copy a version from memory or from
+  another repository.
+- **The conversation is ACP.** A session's conversation travels as ACP JSON,
+  untyped by this repository. What Adroit types itself is the envelope and
+  its own streams (`crates/protocol`). When ACP lacks something, it belongs
+  in `adroit-app/acp-adapter` as an extension, not in a local vocabulary.
+- **Borrowed parts stay where they live.** The secure channel is
+  `adroit-app/adroit-link`'s `link` crate, the agents are reached through
+  `adroit-app/acp-adapter`, and the conversation is drawn by
+  `adroit-app/adroit-chat`. Each is pinned by revision; change it there,
+  never with a local copy here.
+
+## Quality gate
+
+Run `just ci` before reporting a change as done. CI runs the same recipe.
+
+## Layout
+
+| Path | What lives there |
+| --- | --- |
+| `crates/protocol/` | the envelope and the streams Adroit types itself |
+| `packages/` | the TypeScript packages: the UI and what it is built from |
+| `scripts/` | scripts the justfile and the workflows run |
+| `docs/` | concept, ADRs, specs |
+
+## Language
+
+- README, docs and commit messages: English
+- Code comments, log and error messages: English
+
+## Commits
+
+Scoped Commits:
+
+```
+<scope>: <description>
+
+<why this change is needed>
+```
+
+- The scope names where the change is, from the table below. Several scopes
+  are joined with `, `; a change across the whole tree uses `treewide`.
+- The description starts in lower case, has no trailing period, and stays
+  within 72 characters.
+- The body explains why. The code shows how; the tests show what.
+- A release commit is `release: vX.Y.Z`.
+- A breaking change says so in the body and carries a `BREAKING CHANGE:`
+  trailer.
+
+| Scope | Covers |
+| --- | --- |
+| `protocol` | `crates/protocol/` |
+| `docs` | `docs/concept.md`, `README.md`, `AGENTS.md`, `LICENSE` |
+| `adr` | `docs/adr/` |
+| `spec` | `docs/spec/` |
+| `ci` | `.github/` |
+| `nix` | `flake.nix`, `flake.lock` |
+| `tooling` | `justfile`, `Cargo.toml`, `package.json`, `rust-toolchain.toml`, `biome.json`, `tsconfig.json`, `vitest.config.ts`, `scripts/`, `.envrc.sample`, `.gitattributes`, `.gitignore` |
+| `deps` | dependency updates |
+
+Add a row when a new area appears.
