@@ -1,15 +1,18 @@
 //! The adroit-next program.
 //!
 //! Named apart from the current Adroit's `adroit`, with its state under
-//! `adroit-next`, so the two run side by side on one machine.
+//! `adroit-next` and its own port, so the two run side by side on one
+//! machine.
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use adroit_protocol::session::AcpRevision;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
+mod operator;
 mod settings;
 
 #[derive(Parser)]
@@ -19,18 +22,59 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args)]
+struct State {
+    /// The server's state folder [default: $XDG_STATE_HOME/adroit-next,
+    /// else ~/.local/state/adroit-next].
+    #[arg(long)]
+    state: Option<PathBuf>,
+}
+
+impl State {
+    fn resolve(self) -> Result<PathBuf, String> {
+        self.state
+            .or_else(|| default_state(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME")))
+            .ok_or_else(|| "no state folder: set HOME or pass --state".into())
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Serve this machine's sessions to this user's clients.
+    /// Serve this machine's sessions to this user's clients and paired
+    /// devices.
     Serve {
-        /// The server's state folder [default: $XDG_STATE_HOME/adroit-next,
-        /// else ~/.local/state/adroit-next].
-        #[arg(long)]
-        state: Option<PathBuf>,
+        #[command(flatten)]
+        state: State,
         /// The settings file [default: $XDG_CONFIG_HOME/adroit-next/settings.toml,
         /// else ~/.config/adroit-next/settings.toml].
         #[arg(long)]
         settings: Option<PathBuf>,
+        /// Where paired devices link.
+        #[arg(long, default_value = "0.0.0.0:7413")]
+        listen: SocketAddr,
+        /// Admit only this user's clients on the local socket.
+        #[arg(long, conflicts_with = "listen")]
+        no_listen: bool,
+    },
+    /// Pair a device: accept its request and type the code it shows.
+    Pair {
+        #[command(flatten)]
+        state: State,
+        /// How long to accept requests.
+        #[arg(long, default_value_t = 5)]
+        minutes: u64,
+    },
+    /// List the devices paired with this machine.
+    Devices {
+        #[command(flatten)]
+        state: State,
+    },
+    /// Forget a paired device; it must pair again to link.
+    Forget {
+        #[command(flatten)]
+        state: State,
+        /// The device's fingerprint, as `devices` lists it.
+        client: String,
     },
     /// Run one session: its agent, its log, and every client that watches it.
     SessionHost {
@@ -60,44 +104,65 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime,
-        Err(e) => return fail(&e),
-    };
-    let result = match cli.command {
-        Command::Serve { state, settings } => {
-            let Some(state) = state.or_else(|| {
-                default_state(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
-            }) else {
-                eprintln!("adroit-next: no state folder: set HOME or pass --state");
-                return ExitCode::FAILURE;
-            };
-            let Some(settings) = settings.or_else(|| {
-                settings::default_path(
-                    std::env::var_os("XDG_CONFIG_HOME"),
-                    std::env::var_os("HOME"),
-                )
-            }) else {
-                eprintln!("adroit-next: no settings file: set HOME or pass --settings");
-                return ExitCode::FAILURE;
-            };
-            let settings = match settings::load(&settings) {
-                Ok(settings) => settings,
-                Err(e) => return fail(&e),
-            };
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("adroit-next: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<(), String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    match command {
+        Command::Serve {
+            state,
+            settings,
+            listen,
+            no_listen,
+        } => {
+            let state = state.resolve()?;
+            let settings = settings
+                .or_else(|| {
+                    settings::default_path(
+                        std::env::var_os("XDG_CONFIG_HOME"),
+                        std::env::var_os("HOME"),
+                    )
+                })
+                .ok_or("no settings file: set HOME or pass --settings")?;
+            let settings = settings::load(&settings)?;
             // Session hosts are this same program, so a host always speaks
             // the envelope of the server that started it.
-            let host = match std::env::current_exe() {
-                Ok(exe) => vec![exe.display().to_string(), "session-host".into()],
-                Err(e) => return fail(&e),
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let tcp = if no_listen {
+                None
+            } else {
+                Some(
+                    std::net::TcpListener::bind(listen)
+                        .map_err(|e| format!("cannot listen on {listen}: {e}"))?,
+                )
             };
-            runtime.block_on(adroit_server::serve::serve(adroit_server::serve::Config {
-                state,
-                host,
-                agents: settings.agents,
-                tcp: None,
-            }))
+            runtime
+                .block_on(adroit_server::serve::serve(adroit_server::serve::Config {
+                    state,
+                    host: vec![exe.display().to_string(), "session-host".into()],
+                    agents: settings.agents,
+                    tcp,
+                }))
+                .map_err(|e| e.to_string())
+        }
+        Command::Pair { state, minutes } => {
+            let state = state.resolve()?;
+            runtime.block_on(operator::pair(&state, minutes))
+        }
+        Command::Devices { state } => {
+            let state = state.resolve()?;
+            runtime.block_on(operator::devices(&state))
+        }
+        Command::Forget { state, client } => {
+            let state = state.resolve()?;
+            runtime.block_on(operator::forget(&state, client))
         }
         Command::SessionHost {
             socket,
@@ -107,29 +172,22 @@ fn main() -> ExitCode {
             acp_protocol,
             acp_sdk,
             agent,
-        } => runtime.block_on(adroit_session_host::run::run(
-            adroit_session_host::run::Config {
-                socket,
-                log,
-                cap,
-                agent,
-                cwd,
-                acp: AcpRevision {
-                    protocol: acp_protocol,
-                    sdk: acp_sdk,
+        } => runtime
+            .block_on(adroit_session_host::run::run(
+                adroit_session_host::run::Config {
+                    socket,
+                    log,
+                    cap,
+                    agent,
+                    cwd,
+                    acp: AcpRevision {
+                        protocol: acp_protocol,
+                        sdk: acp_sdk,
+                    },
                 },
-            },
-        )),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => fail(&e),
+            ))
+            .map_err(|e| e.to_string()),
     }
-}
-
-fn fail(error: &dyn std::fmt::Display) -> ExitCode {
-    eprintln!("adroit-next: {error}");
-    ExitCode::FAILURE
 }
 
 /// The server's state folder when none is given: under `XDG_STATE_HOME` when
