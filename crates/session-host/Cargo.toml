@@ -1,0 +1,15 @@
+[package]
+name = "adroit-session-host"
+description = "One running session: its agent, its log, and every client that watches it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+adroit-protocol.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
