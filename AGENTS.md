@@ -52,6 +52,7 @@ Run `just ci` before reporting a change as done. CI runs the same recipe.
 | `crates/protocol/` | the envelope and the streams Adroit types itself |
 | `crates/session-host/` | one running session: its agent, its log, and every client that watches it |
 | `crates/server/` | what a machine serves over Adroit Link: its sessions, reached through their session hosts |
+| `crates/adroit-next/` | the `adroit-next` program: the server, and the session hosts it runs |
 | `packages/` | the TypeScript packages: the UI and what it is built from |
 | `scripts/` | scripts the justfile and the workflows run |
 | `docs/` | concept, ADRs, specs |
@@ -85,6 +86,7 @@ Scoped Commits:
 | `protocol` | `crates/protocol/` |
 | `session-host` | `crates/session-host/` |
 | `server` | `crates/server/` |
+| `app` | `crates/adroit-next/` |
 | `docs` | `docs/concept.md`, `README.md`, `AGENTS.md`, `LICENSE` |
 | `adr` | `docs/adr/` |
 | `spec` | `docs/spec/` |

@@ -14,6 +14,7 @@ repository = "https://github.com/adroit-app/next-Adroit"
 serde = { version = "1.0.229", features = ["derive"] }
 adroit-protocol = { path = "crates/protocol", version = "0.0.0" }
 adroit-session-host = { path = "crates/session-host", version = "0.0.0" }
+adroit-server = { path = "crates/server", version = "0.0.0" }
 # The secure channel every client speaks, pinned by revision: change it in
 # adroit-app/adroit-link, never here.
 adroit-link = { git = "https://github.com/adroit-app/adroit-link", rev = "39dea24b96f4a1257de8727f7807e31bf7c223ba" }
