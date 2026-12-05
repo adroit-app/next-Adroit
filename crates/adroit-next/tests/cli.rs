@@ -442,3 +442,65 @@ async fn a_session_host_runs_from_a_copy_that_outlives_a_restart_while_stale_cop
     assert!(copy.exists());
     assert!(!stale.exists());
 }
+
+#[tokio::test]
+async fn the_sessions_command_lists_each_session_with_its_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let agent: PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "..",
+        "session-host",
+        "tests",
+        "fake-agent.pl",
+    ]
+    .iter()
+    .collect();
+    let settings = dir.path().join("settings.toml");
+    std::fs::write(
+        &settings,
+        format!(
+            "[agents.fake]\ncommand = [\"perl\", {:?}]\nacp_sdk = \"test\"\n",
+            agent.display().to_string()
+        ),
+    )
+    .unwrap();
+    let _server = adroit_next(&[
+        "serve",
+        "--no-listen",
+        "--no-listen-web",
+        "--state",
+        state.to_str().unwrap(),
+        "--settings",
+        settings.to_str().unwrap(),
+    ]);
+    let connection = link(&state).await;
+    let mut stream = connection.open("sessions").unwrap();
+    stream
+        .send(
+            serde_json::to_vec(&SessionsRequest::Start {
+                cwd: dir.path().display().to_string(),
+                agent: "fake".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let SessionsReply::Started { session } =
+        serde_json::from_slice(&next(&mut stream).await).unwrap()
+    else {
+        panic!("expected started");
+    };
+
+    let output = Command::new(env!("CARGO_BIN_EXE_adroit-next"))
+        .args(["sessions", "--state", state.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let listed = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        listed,
+        format!("{}  running  fake  {}\n", session.id, dir.path().display())
+    );
+}

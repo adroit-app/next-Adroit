@@ -67,6 +67,11 @@ enum Command {
         #[arg(long, conflicts_with = "no_listen_web")]
         page: Option<PathBuf>,
     },
+    /// List this machine's sessions, and whether each runs and waits on you.
+    Sessions {
+        #[command(flatten)]
+        state: State,
+    },
     /// Pair a device: accept its request and type the code it shows.
     Pair {
         #[command(flatten)]
@@ -178,6 +183,10 @@ fn run(command: Command) -> Result<(), String> {
         Command::Pair { state, minutes } => {
             let state = state.resolve()?;
             runtime.block_on(operator::pair(&state, minutes))
+        }
+        Command::Sessions { state } => {
+            let state = state.resolve()?;
+            runtime.block_on(operator::sessions(&state))
         }
         Command::Devices { state } => {
             let state = state.resolve()?;

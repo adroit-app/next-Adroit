@@ -1,5 +1,5 @@
 //! What this machine's user does from the command line through the server:
-//! pairing devices, listing them and forgetting them.
+//! listing sessions, pairing devices, listing them and forgetting them.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use adroit_link::{Connection, Identity, byte_stream, connect, local};
 use adroit_protocol::pairing::{PairingReply, PairingRequest};
+use adroit_protocol::sessions::{Session, SessionsReply, SessionsRequest};
 use tokio::net::UnixStream;
 
 /// Links to the server whose state folder is `state`, as a client of its own
@@ -130,4 +131,63 @@ pub async fn forget(state: &Path, client: String) -> Result<(), String> {
     let connection = link(state).await?;
     ask(&connection, PairingRequest::Forget { client }).await?;
     Ok(())
+}
+
+pub async fn sessions(state: &Path) -> Result<(), String> {
+    let connection = link(state).await?;
+    let mut stream = connection.open("sessions").map_err(|e| e.to_string())?;
+    let request = serde_json::to_vec(&SessionsRequest::List).map_err(|e| e.to_string())?;
+    stream.send(request).await.map_err(|e| e.to_string())?;
+    let reply = stream
+        .recv()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the server ended the stream with no answer")?;
+    match serde_json::from_slice(&reply).map_err(|e| e.to_string())? {
+        SessionsReply::Sessions { sessions } => {
+            for session in &sessions {
+                println!("{}", line(session));
+            }
+            Ok(())
+        }
+        SessionsReply::Refused { reason } => Err(reason),
+        _ => Err("the server answered something other than the sessions".into()),
+    }
+}
+
+/// A session as `sessions` shows it: its id, whether it runs and waits on
+/// the user, its agent and where it works.
+fn line(session: &Session) -> String {
+    let state = match (session.running, session.waiting) {
+        (true, true) => "waiting",
+        (true, false) => "running",
+        (false, _) => "stopped",
+    };
+    format!(
+        "{}  {state}  {}  {}",
+        session.id, session.agent, session.cwd
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(running: bool, waiting: bool) -> Session {
+        Session {
+            id: "s1".into(),
+            cwd: "/work".into(),
+            agent: "claude".into(),
+            started: 0,
+            running,
+            waiting,
+        }
+    }
+
+    #[test]
+    fn a_session_is_shown_with_whether_it_runs_and_waits_on_the_user() {
+        assert_eq!(line(&session(true, false)), "s1  running  claude  /work");
+        assert_eq!(line(&session(true, true)), "s1  waiting  claude  /work");
+        assert_eq!(line(&session(false, false)), "s1  stopped  claude  /work");
+    }
 }
