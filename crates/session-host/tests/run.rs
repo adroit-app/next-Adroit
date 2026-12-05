@@ -113,16 +113,13 @@ async fn two_clients_see_one_turn_and_only_the_first_answer_counts() {
     })
     .await;
 
-    assert_eq!(
-        desk.next().await,
-        SessionReply::AlreadyAnswered { id: json!("p1") }
-    );
-    assert_eq!(
-        desk.next().await,
-        SessionReply::Acp {
-            acp: json!({"jsonrpc": "2.0", "id": 41, "result": {"stopReason": "end_turn"}})
-        }
-    );
+    // The agent ends the turn once the first answer reaches it, which may be
+    // before or after the host has turned the late answer away.
+    let replies = [desk.next().await, desk.next().await];
+    assert!(replies.contains(&SessionReply::AlreadyAnswered { id: json!("p1") }));
+    assert!(replies.contains(&SessionReply::Acp {
+        acp: json!({"jsonrpc": "2.0", "id": 41, "result": {"stopReason": "end_turn"}})
+    }));
     host.abort();
 }
 
