@@ -233,6 +233,9 @@ fn run(command: Command) -> Result<(), String> {
                     terminal_host: vec![program.display().to_string(), "terminal-host".into()],
                     agents: settings.agents,
                     max_entry: settings.sessions.max_entry,
+                    link: adroit_link::Limits {
+                        queued: settings.link.max_queued,
+                    },
                     tcp,
                     web,
                     page,

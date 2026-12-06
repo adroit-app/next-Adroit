@@ -8,6 +8,9 @@
 //!
 //! [sessions]
 //! max_entry = 33554432
+//!
+//! [link]
+//! max_queued = 8388608
 //! ```
 
 use std::collections::BTreeMap;
@@ -25,6 +28,28 @@ pub struct Settings {
     pub agents: BTreeMap<String, Agent>,
     #[serde(default)]
     pub sessions: SessionSettings,
+    #[serde(default)]
+    pub link: LinkSettings,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LinkSettings {
+    /// The most bytes a link queues for a device before what is sent to it
+    /// waits for it to read.
+    #[serde(default = "max_queued")]
+    pub max_queued: usize,
+}
+
+impl Default for LinkSettings {
+    fn default() -> Self {
+        Self {
+            max_queued: max_queued(),
+        }
+    }
+}
+
+fn max_queued() -> usize {
+    adroit_link::Limits::default().queued
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,6 +155,19 @@ mod tests {
 
         assert_eq!(settings.sessions.max_entry, 1 << 20);
         assert!(settings.agents.is_empty());
+    }
+
+    #[test]
+    fn the_most_a_link_queues_for_a_device_is_set_in_bytes_or_left_as_the_link_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[link]\nmax_queued = 65536\n").unwrap();
+
+        assert_eq!(load(&path).unwrap().link.max_queued, 64 << 10);
+        assert_eq!(
+            load(&dir.path().join("none.toml")).unwrap().link.max_queued,
+            adroit_link::Limits::default().queued
+        );
     }
 
     #[test]

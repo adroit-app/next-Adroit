@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::{Connection, Error, Fingerprint, Identity, Role, Want, WireRead, WireWrite, initiate};
 #[cfg(feature = "native")]
-use crate::{PairError, Pairing, Peers, respond};
+use crate::{Limits, PairError, Pairing, Peers, respond};
 
 const WELCOME: u8 = 1;
 const REFUSED: u8 = 2;
@@ -41,6 +41,7 @@ pub struct Server {
     identity: Identity,
     peers: Arc<dyn Peers>,
     pairing: Arc<Pairing>,
+    limits: Limits,
 }
 
 #[cfg(feature = "native")]
@@ -51,7 +52,13 @@ impl Server {
             identity,
             peers,
             pairing,
+            limits: Limits::default(),
         }
+    }
+
+    /// Admits each link with `limits` rather than the defaults.
+    pub fn with_limits(self, limits: Limits) -> Self {
+        Self { limits, ..self }
     }
 
     pub fn identity(&self) -> &Identity {
@@ -86,7 +93,11 @@ impl Server {
                     self.peers.enroll(client, SAME_USER)?;
                 }
                 secure.write.send(&[WELCOME]).await?;
-                Ok(Accepted::Link(Connection::new(secure, Role::Server)))
+                Ok(Accepted::Link(Connection::with_limits(
+                    secure,
+                    Role::Server,
+                    self.limits,
+                )))
             }
         }
     }

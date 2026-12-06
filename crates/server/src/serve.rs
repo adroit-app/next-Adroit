@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adroit_link::{
-    Accepted, Connection, Identity, MAX_WIRE, Origin, PeerFile, Peers, Server, Stream, WireRead,
-    WireWrite, byte_stream, local, web_socket,
+    Accepted, Connection, Identity, Limits, MAX_WIRE, Origin, PeerFile, Peers, Server, Stream,
+    WireRead, WireWrite, byte_stream, local, web_socket,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -68,6 +68,8 @@ pub struct Config {
     pub agents: BTreeMap<String, Agent>,
     /// The most bytes one message of a session may hold.
     pub max_entry: u64,
+    /// What each link holds for a device that is slow to read.
+    pub link: Limits,
     /// Where paired devices link, if anywhere.
     pub tcp: Option<std::net::TcpListener>,
     /// Where paired browsers link over WebSocket, if anywhere, and where the
@@ -110,7 +112,7 @@ pub async fn serve(config: Config) -> io::Result<()> {
     let tcp = config.tcp.map(listener).transpose()?;
     let web = config.web.map(listener).transpose()?;
     let shared = Arc::new(Shared {
-        server: Server::new(identity, peers.clone()),
+        server: Server::new(identity, peers.clone()).with_limits(config.link),
         peers,
         sessions: Sessions {
             dir: sessions_in(&state),

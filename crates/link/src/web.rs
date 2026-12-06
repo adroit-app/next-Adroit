@@ -3,6 +3,8 @@
 //! link through channels, so the transport is as any other.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::{mpsc, oneshot};
 use wasm_bindgen::JsCast;
@@ -15,7 +17,19 @@ use crate::{MAX_WIRE, WireRead, WireWrite};
 pub struct BrowserRead(mpsc::UnboundedReceiver<Vec<u8>>);
 
 /// Writes the browser WebSocket's binary messages.
-pub struct BrowserWrite(mpsc::UnboundedSender<Option<Vec<u8>>>);
+pub struct BrowserWrite {
+    sending: mpsc::Sender<Option<Vec<u8>>>,
+    /// Set once the link closes the transport, rather than letting it go
+    /// with what it sent unsent.
+    finishing: Arc<AtomicBool>,
+}
+
+/// The most bytes the browser may hold unsent before a write waits, so the
+/// link's own count of what waits for the peer is what waits.
+const BUFFERED: u32 = 1 << 20;
+
+/// How long a write that waits on the browser waits before it looks again.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// A WebSocket to `url`, opened, as a link's transport.
 pub async fn browser_web_socket(url: &str) -> io::Result<(BrowserRead, BrowserWrite)> {
@@ -78,16 +92,42 @@ pub async fn browser_web_socket(url: &str) -> io::Result<(BrowserRead, BrowserWr
         return Err(io::Error::other(format!("{url} did not open")));
     }
 
-    let (sending, mut to_send) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
+    let (sending, mut to_send) = mpsc::channel::<Option<Vec<u8>>>(1);
+    let finishing = Arc::new(AtomicBool::new(false));
+    let finished = finishing.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        while let Some(Some(bytes)) = to_send.recv().await {
+        // Until when a closing link's last messages may wait for the peer to
+        // read, as long as a closed connection waits from its close. Kept
+        // in time rather than in looks, as a tab in the background looks
+        // far less often.
+        let mut deadline: Option<f64> = None;
+        'sending: while let Some(Some(bytes)) = to_send.recv().await {
+            // The browser tells nothing when its buffer drains, so it is
+            // looked at again a little later. A link let go without closing
+            // ends the wait at once; one that is closing, once it has waited
+            // as long as a closed connection does, whether or not its close
+            // still waits to be taken.
+            while socket.socket.buffered_amount() > BUFFERED {
+                if socket.socket.ready_state() != WebSocket::OPEN {
+                    break 'sending;
+                }
+                if finished.load(Ordering::Acquire) {
+                    let now = js_sys::Date::now();
+                    if now >= *deadline.get_or_insert(now + crate::CLOSING.as_millis() as f64) {
+                        break 'sending;
+                    }
+                } else if to_send.is_closed() {
+                    break 'sending;
+                }
+                crate::rt::sleep(LOOK_AGAIN).await;
+            }
             if socket.socket.send_with_u8_array(&bytes).is_err() {
                 break;
             }
         }
         drop(socket);
     });
-    Ok((BrowserRead(read), BrowserWrite(sending)))
+    Ok((BrowserRead(read), BrowserWrite { sending, finishing }))
 }
 
 type Callbacks = (
@@ -121,13 +161,17 @@ impl WireRead for BrowserRead {
 
 impl WireWrite for BrowserWrite {
     async fn send(&mut self, message: &[u8]) -> io::Result<()> {
-        self.0
+        self.sending
             .send(Some(message.to_vec()))
+            .await
             .map_err(|_| io::Error::other("the WebSocket closed"))
     }
 
+    /// Waits until what was sent before is with the browser, which sends it
+    /// before it closes the socket.
     async fn close(&mut self) -> io::Result<()> {
-        let _ = self.0.send(None);
+        self.finishing.store(true, Ordering::Release);
+        let _ = self.sending.send(None).await;
         Ok(())
     }
 }

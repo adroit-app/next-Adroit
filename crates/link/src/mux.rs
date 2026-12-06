@@ -7,6 +7,7 @@
 //! whose reader falls behind holds up no other.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::{Notify, mpsc};
@@ -29,6 +30,47 @@ pub const CLOSING: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The longest name a stream is opened under, in bytes.
 pub const MAX_NAME: usize = 1024;
+
+/// What a connection holds for a peer that is slow to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes queued for the peer before a send waits for the peer
+    /// to read. Frames the connection sends of its own, in answer to the
+    /// peer's, never wait; once twice this is queued the peer is reading
+    /// nothing, and the link is closed.
+    pub queued: usize,
+}
+
+impl Default for Limits {
+    /// Room for half a second of a fast link, and for a message's worth of
+    /// fragments to go out back to back.
+    fn default() -> Self {
+        Self { queued: 8 << 20 }
+    }
+}
+
+/// The bytes queued for the peer, as the senders and the writer count them.
+struct Queue {
+    bytes: AtomicUsize,
+    limits: Limits,
+    /// Told once twice the limit is queued.
+    overflowed: Notify,
+}
+
+impl Queue {
+    /// Whether `more` bytes of data may be queued: within the limit, or
+    /// alone, so a limit under one fragment still lets data through.
+    fn takes(&self, more: usize) -> bool {
+        let queued = self.bytes.load(Ordering::Acquire);
+        queued == 0 || queued + more <= self.limits.queued
+    }
+
+    /// Past this the peer is reading nothing: twice the limit, and never
+    /// under what data alone may queue.
+    fn overflow(&self) -> usize {
+        self.limits.queued.max(MAX_PLAIN).saturating_mul(2)
+    }
+}
 
 const OPEN: u8 = 1;
 const DATA: u8 = 2;
@@ -208,11 +250,16 @@ struct Shared {
     /// closes.
     wake: Notify,
     out: mpsc::UnboundedSender<Outbound>,
+    queue: Arc<Queue>,
+    /// Set once the link closes, so the reader stops and lets the transport
+    /// go even while the connection is held.
+    stop: tokio::sync::watch::Sender<bool>,
     incoming: mpsc::UnboundedSender<Stream>,
 }
 
 enum Outbound {
-    Frame(Frame),
+    /// A frame, encoded.
+    Frame(Vec<u8>),
     Close,
 }
 
@@ -220,6 +267,11 @@ impl Shared {
     /// Queues `frame`. Called with the state locked wherever the order of a
     /// stream's frames matters, so data never follows the stream's end.
     fn send(&self, frame: Frame) {
+        let frame = frame.encode();
+        let queued = self.queue.bytes.fetch_add(frame.len(), Ordering::AcqRel) + frame.len();
+        if queued > self.queue.overflow() {
+            self.queue.overflowed.notify_one();
+        }
         let _ = self.out.send(Outbound::Frame(frame));
     }
 
@@ -234,6 +286,7 @@ impl Shared {
         drop(state);
         self.wake.notify_waiters();
         let _ = self.out.send(Outbound::Close);
+        self.stop.send_replace(true);
     }
 
     async fn closed(&self) -> String {
@@ -390,6 +443,14 @@ pub struct Connection {
 
 impl Connection {
     pub fn new<R: WireRead, W: WireWrite>(secure: Secure<R, W>, role: Role) -> Self {
+        Self::with_limits(secure, role, Limits::default())
+    }
+
+    pub fn with_limits<R: WireRead, W: WireWrite>(
+        secure: Secure<R, W>,
+        role: Role,
+        limits: Limits,
+    ) -> Self {
         let Secure {
             mut read,
             mut write,
@@ -398,6 +459,12 @@ impl Connection {
         } = secure;
         let (out, mut out_rx) = mpsc::unbounded_channel();
         let (incoming, incoming_rx) = mpsc::unbounded_channel();
+        let queue = Arc::new(Queue {
+            bytes: AtomicUsize::new(0),
+            limits,
+            overflowed: Notify::new(),
+        });
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
         let shared = Arc::new(Shared {
             role,
             remote,
@@ -410,19 +477,49 @@ impl Connection {
             }),
             wake: Notify::new(),
             out,
+            queue: queue.clone(),
+            stop,
             incoming,
         });
         let writer = {
             let shared = Arc::downgrade(&shared);
             crate::rt::spawn(async move {
-                while let Some(Outbound::Frame(frame)) = out_rx.recv().await {
-                    if write.send(&frame.encode()).await.is_err() {
-                        break;
+                let overflowed = async {
+                    loop {
+                        let frame = tokio::select! {
+                            biased;
+                            () = queue.overflowed.notified() => return true,
+                            frame = out_rx.recv() => frame,
+                        };
+                        let Some(Outbound::Frame(frame)) = frame else {
+                            return false;
+                        };
+                        let sent = tokio::select! {
+                            biased;
+                            () = queue.overflowed.notified() => return true,
+                            sent = write.send(&frame) => sent,
+                        };
+                        if sent.is_err() {
+                            return false;
+                        }
+                        queue.bytes.fetch_sub(frame.len(), Ordering::AcqRel);
+                        // A sender waiting on the queue may go on.
+                        if let Some(shared) = shared.upgrade() {
+                            shared.wake.notify_waiters();
+                        }
                     }
                 }
-                let _ = write.close().await;
+                .await;
+                // A peer that reads nothing would hold the close up too.
+                if !overflowed {
+                    let _ = write.close().await;
+                }
                 if let Some(shared) = shared.upgrade() {
-                    shared.close("the link was closed");
+                    shared.close(if overflowed {
+                        "the peer read nothing of what was sent"
+                    } else {
+                        "the link was closed"
+                    });
                 }
             })
         };
@@ -430,7 +527,12 @@ impl Connection {
             let shared = Arc::downgrade(&shared);
             crate::rt::spawn(async move {
                 let reason = loop {
-                    let plain = match read.recv().await {
+                    let received = tokio::select! {
+                        biased;
+                        _ = stopped.wait_for(|stop| *stop) => return,
+                        received = read.recv() => received,
+                    };
+                    let plain = match received {
                         Ok(Some(plain)) => plain,
                         Ok(None) => break "the peer closed the link".to_string(),
                         Err(error) => break error.to_string(),
@@ -659,7 +761,7 @@ impl SenderInner {
                 }
                 // Whole fragments only: fragments cut down to the credit left
                 // would make a message cost more than the window holds.
-                if entry.credit >= cost(want) {
+                if entry.credit >= cost(want) && self.shared.queue.takes(HEADER + 1 + want) {
                     entry.credit -= cost(want);
                     self.shared.send(Frame::Data {
                         id: self.id,

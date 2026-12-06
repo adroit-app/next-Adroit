@@ -148,9 +148,21 @@ async fn raw_peer() -> (
     crate::SecureWrite<impl WireWrite>,
     crate::SecureRead<impl WireRead>,
 ) {
+    raw_peer_with(Limits::default(), 1 << 20).await
+}
+
+/// A raw peer whose transport holds `buffer` bytes each way.
+async fn raw_peer_with(
+    limits: Limits,
+    buffer: usize,
+) -> (
+    Connection,
+    crate::SecureWrite<impl WireWrite>,
+    crate::SecureRead<impl WireRead>,
+) {
     let client = Identity::generate();
     let server = Identity::generate();
-    let (a, b) = tokio::io::duplex(1 << 20);
+    let (a, b) = tokio::io::duplex(buffer);
     let (ar, aw) = byte_stream(a);
     let (br, bw) = byte_stream(b);
     let (secure_client, served) = tokio::join!(
@@ -159,10 +171,47 @@ async fn raw_peer() -> (
     );
     let raw = secure_client.unwrap();
     (
-        Connection::new(served.unwrap().0, Role::Server),
+        Connection::with_limits(served.unwrap().0, Role::Server, limits),
         raw.write,
         raw.read,
     )
+}
+
+#[tokio::test]
+async fn a_send_to_a_peer_that_reads_nothing_waits_once_the_queue_is_full() {
+    let (server, _write, _read) = raw_peer_with(Limits { queued: 64 << 10 }, 1 << 20).await;
+    let stream = server.open("s").unwrap();
+
+    let sent = tokio::time::timeout(Duration::from_secs(1), stream.send(vec![0; 4 << 20])).await;
+
+    assert!(sent.is_err(), "the send was queued whole");
+    let closed = tokio::time::timeout(Duration::from_millis(100), server.closed()).await;
+    assert!(
+        closed.is_err(),
+        "a send that waits does not close the link: {closed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_that_reads_nothing_while_its_frames_are_answered_has_the_link_closed() {
+    let (server, mut write, _read) = raw_peer_with(Limits { queued: 64 << 10 }, 16 << 10).await;
+
+    // Each open past the most a peer may have open is answered with a reset;
+    // the flood ends once the transport is gone, the connection still held.
+    soon(async {
+        for n in 0.. {
+            let frame = Frame::Open {
+                id: 2 * n + 1,
+                name: "s".into(),
+            };
+            if write.send(&frame.encode()).await.is_err() {
+                return;
+            }
+        }
+    })
+    .await;
+
+    assert!(!soon(server.closed()).await.is_empty());
 }
 
 #[tokio::test]

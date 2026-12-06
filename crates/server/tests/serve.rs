@@ -44,6 +44,7 @@ fn config(state: &Path) -> Config {
         terminal_host: vec![],
         agents: Default::default(),
         max_entry: adroit_session_host::run::MAX_ENTRY,
+        link: Default::default(),
         tcp: None,
         web: None,
         page: None,
