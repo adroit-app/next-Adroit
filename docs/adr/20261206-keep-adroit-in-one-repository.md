@@ -1,6 +1,6 @@
 # Keep Adroit in one repository
 
-Status: Accepted
+Status: Superseded by 20261206-keep-adroit-and-its-link-in-one-repository.md.
 
 ## Context
 
