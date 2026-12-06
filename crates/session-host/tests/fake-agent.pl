@@ -4,7 +4,8 @@
 # one permission request, and, once that is answered, the end of the turn.
 # With `notify`, it tells an update while it opens the session; with
 # `refuse`, it refuses to open one. With `deaf`, it reads nothing more once
-# the session is open.
+# the session is open. With `big=N`, each prompt is first answered with an
+# update N bytes long.
 use strict;
 use warnings;
 use JSON::PP;
@@ -17,7 +18,7 @@ alarm 30;
 my $json = JSON::PP->new->canonical;
 my %waiting;    # permission id => prompt id it holds up
 my $asked = 0;
-my %mode = map { $_ => 1 } @ARGV;
+my %mode = map { /^([^=]+)=(.*)$/ ? ($1 => $2) : ($_ => 1) } @ARGV;
 
 while (my $line = <STDIN>) {
     my $msg = $json->decode($line);
@@ -33,6 +34,7 @@ while (my $line = <STDIN>) {
         print $json->encode({jsonrpc => '2.0', id => $msg->{id}, result => {sessionId => 'fake-1', cwd => $msg->{params}{cwd}}}), "\n";
         sleep 30 if $mode{deaf};
     } elsif ($method eq 'session/prompt') {
+        print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {pad => 'x' x $mode{big}}}), "\n" if $mode{big};
         print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {text => "thinking", cwd => getcwd()}}), "\n";
         my $ask = 'p' . ++$asked;
         $waiting{$ask} = $msg->{id};

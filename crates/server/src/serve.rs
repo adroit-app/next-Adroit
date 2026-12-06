@@ -66,6 +66,8 @@ pub struct Config {
     pub terminal_host: Vec<String>,
     /// The agents sessions can be started with, by name.
     pub agents: BTreeMap<String, Agent>,
+    /// The most bytes one message of a session may hold.
+    pub max_entry: u64,
     /// Where paired devices link, if anywhere.
     pub tcp: Option<std::net::TcpListener>,
     /// Where paired browsers link over WebSocket, if anywhere, and where the
@@ -114,6 +116,7 @@ pub async fn serve(config: Config) -> io::Result<()> {
             dir: sessions_in(&state),
             host: config.host,
             agents: config.agents,
+            max_entry: config.max_entry,
         },
         terminals: Terminals::new(terminals_in(&state), config.terminal_host),
         forgotten: tokio::sync::watch::Sender::new(()),

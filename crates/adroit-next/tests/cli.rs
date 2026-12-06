@@ -1,12 +1,13 @@
 //! The adroit-next program as it is run: a session host and the server as
 //! two processes, reached by a client of this user.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 
 use adroit_link::{Identity, byte_stream, connect, local};
-use adroit_protocol::session::{SessionReply, SessionRequest};
+use adroit_protocol::session::{Lines, SessionReply, SessionRequest, line};
 use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
 use tokio::net::UnixStream;
 
@@ -84,16 +85,9 @@ async fn a_client_reaches_a_session_host_through_the_server() {
     let connection = connect(read, write, &Identity::generate(), server)
         .await
         .unwrap();
-    let mut stream = connection.open("session/s1").unwrap();
-    stream
-        .send(serde_json::to_vec(&SessionRequest::Subscribe { from: 1 }).unwrap())
-        .await
-        .unwrap();
-    let message = tokio::time::timeout(Duration::from_secs(5), stream.recv())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let mut stream = Session::open(&connection, "s1");
+    stream.send(SessionRequest::Subscribe { from: 1 }).await;
+    let message = stream.next().await;
 
     let SessionReply::Hello { acp, .. } = serde_json::from_slice(&message).unwrap() else {
         panic!("expected hello");
@@ -123,6 +117,36 @@ async fn link(state: &Path) -> adroit_link::Connection {
     )
     .await
     .unwrap()
+}
+
+/// A client's end of a `session/<id>` stream.
+struct Session {
+    stream: adroit_link::Stream,
+    lines: Lines,
+    read: VecDeque<Vec<u8>>,
+}
+
+impl Session {
+    fn open(connection: &adroit_link::Connection, id: &str) -> Self {
+        Self {
+            stream: connection.open(format!("session/{id}")).unwrap(),
+            lines: Lines::default(),
+            read: VecDeque::new(),
+        }
+    }
+
+    async fn send(&self, request: SessionRequest) {
+        self.stream.send(line(&request).unwrap()).await.unwrap();
+    }
+
+    /// The next line the session host sent.
+    async fn next(&mut self) -> Vec<u8> {
+        while self.read.is_empty() {
+            let message = next(&mut self.stream).await;
+            self.read.extend(self.lines.push(&message));
+        }
+        self.read.pop_front().unwrap()
+    }
 }
 
 async fn next(stream: &mut adroit_link::Stream) -> Vec<u8> {
@@ -181,24 +205,17 @@ async fn a_client_starts_a_session_of_an_agent_from_the_settings_and_prompts_it(
     let SessionsReply::Started { session } = reply else {
         panic!("expected started, got {reply:?}");
     };
-    let mut stream = connection.open(format!("session/{}", session.id)).unwrap();
-    let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
-    stream
-        .send(send(SessionRequest::Subscribe { from: 1 }))
-        .await
-        .unwrap();
-    let hello: SessionReply = serde_json::from_slice(&next(&mut stream).await).unwrap();
+    let mut stream = Session::open(&connection, &session.id);
+    stream.send(SessionRequest::Subscribe { from: 1 }).await;
+    let hello: SessionReply = serde_json::from_slice(&stream.next().await).unwrap();
     assert!(matches!(hello, SessionReply::Hello { .. }));
-    next(&mut stream).await;
-    stream
-        .send(send(SessionRequest::Acp {
+    stream.next().await;
+    stream.send(SessionRequest::Acp {
             acp: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
-        }))
-        .await
-        .unwrap();
-    next(&mut stream).await;
+        }).await;
+    stream.next().await;
 
-    let update: SessionReply = serde_json::from_slice(&next(&mut stream).await).unwrap();
+    let update: SessionReply = serde_json::from_slice(&stream.next().await).unwrap();
     let SessionReply::Entry(update) = update else {
         panic!("expected the agent's update, got {update:?}");
     };
@@ -259,7 +276,7 @@ async fn a_stopped_session_is_listed_as_not_running() {
 
     let stream = connection.open(format!("session/{}", session.id)).unwrap();
     stream
-        .send(serde_json::to_vec(&SessionRequest::Stop).unwrap())
+        .send(line(&SessionRequest::Stop).unwrap())
         .await
         .unwrap();
 
@@ -332,33 +349,23 @@ async fn a_session_whose_agent_asks_for_permission_is_listed_as_waiting_until_an
         panic!("expected started");
     };
     assert!(!session.waiting);
-    let mut stream = connection.open(format!("session/{}", session.id)).unwrap();
-    let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
-    stream
-        .send(send(SessionRequest::Subscribe { from: 1 }))
-        .await
-        .unwrap();
-    next(&mut stream).await;
-    next(&mut stream).await;
-    stream
-        .send(send(SessionRequest::Acp {
+    let mut stream = Session::open(&connection, &session.id);
+    stream.send(SessionRequest::Subscribe { from: 1 }).await;
+    stream.next().await;
+    stream.next().await;
+    stream.send(SessionRequest::Acp {
             acp: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
-        }))
-        .await
-        .unwrap();
+        }).await;
     for _ in 0..3 {
-        next(&mut stream).await;
+        stream.next().await;
     }
 
     assert!(waiting().await);
 
-    stream
-        .send(send(SessionRequest::Acp {
+    stream.send(SessionRequest::Acp {
             acp: serde_json::json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected"}}}),
-        }))
-        .await
-        .unwrap();
-    next(&mut stream).await;
+        }).await;
+    stream.next().await;
     assert!(!waiting().await);
 }
 

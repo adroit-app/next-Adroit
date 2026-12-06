@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use adroit_link::{Connection, Error, Identity, byte_stream, connect, local};
-use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
+use adroit_protocol::session::{AcpRevision, Lines, SessionReply, SessionRequest, line};
 use adroit_protocol::sessions::{SessionsReply, SessionsRequest};
 use adroit_server::serve::{Config, serve};
 use adroit_server::sessions::Agent;
@@ -27,6 +27,7 @@ fn start_host(sessions: &Path, id: &str) {
         socket: sessions.join(format!("{id}.sock")),
         log: sessions.join(format!("{id}.jsonl")),
         cap: u64::MAX,
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         agent: vec!["perl".into(), agent.display().to_string()],
         cwd: None,
         acp: AcpRevision {
@@ -42,6 +43,7 @@ fn config(state: &Path) -> Config {
         host: vec![],
         terminal_host: vec![],
         agents: Default::default(),
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         tcp: None,
         web: None,
         page: None,
@@ -87,12 +89,18 @@ async fn a_client_of_this_user_reaches_a_running_session_with_no_pairing() {
     let connection = link(&state).await;
     let mut stream = connection.open("session/s1").unwrap();
     stream
-        .send(serde_json::to_vec(&SessionRequest::Subscribe { from: 1 }).unwrap())
+        .send(line(&SessionRequest::Subscribe { from: 1 }).unwrap())
         .await
         .unwrap();
 
-    let hello: SessionReply =
-        serde_json::from_slice(&recv(&mut stream).await.unwrap().unwrap()).unwrap();
+    let mut lines = Lines::default();
+    let first = loop {
+        let message = recv(&mut stream).await.unwrap().unwrap();
+        if let Some(first) = lines.push(&message).into_iter().next() {
+            break first;
+        }
+    };
+    let hello: SessionReply = serde_json::from_slice(&first).unwrap();
     assert!(matches!(hello, SessionReply::Hello { .. }));
 }
 

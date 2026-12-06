@@ -5,6 +5,14 @@
 //! logged from there, then `caught_up`, then each entry as it is logged. The
 //! ACP inside an entry is the agent's JSON-RPC message as it was sent; nothing
 //! here reads it.
+//!
+//! Each side writes its envelopes as lines, JSON each ended by a newline, and
+//! the stream carries those lines as one run of bytes: a message may hold
+//! part of a line or several, so the messages are joined and the lines read
+//! out of them, and a line longer than a link message takes many. The
+//! session host takes no line longer than the most it is set to: an agent
+//! that sends one ends the session, as what waits on that message would
+//! wait for good, and a client that sends one is cut off.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,11 +96,60 @@ pub enum SessionReply {
     },
 }
 
+/// `envelope` as a session stream carries it: its JSON and a newline.
+pub fn line(envelope: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(envelope)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// The lines of a session stream, read out of its messages as they come.
+#[derive(Debug, Default)]
+pub struct Lines {
+    /// What has come of a line not yet ended.
+    partial: Vec<u8>,
+}
+
+impl Lines {
+    /// The lines `message` ends, without their newlines, in order.
+    pub fn push(&mut self, message: &[u8]) -> Vec<Vec<u8>> {
+        let mut ended = Vec::new();
+        let mut rest = message;
+        while let Some(at) = rest.iter().position(|&b| b == b'\n') {
+            self.partial.extend_from_slice(&rest[..at]);
+            ended.push(std::mem::take(&mut self.partial));
+            rest = &rest[at + 1..];
+        }
+        self.partial.extend_from_slice(rest);
+        ended
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_envelope_is_carried_as_its_json_and_a_newline() {
+        assert_eq!(
+            line(&SessionRequest::Stop).unwrap(),
+            b"{\"op\":\"stop\"}\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn lines_are_read_out_of_messages_however_they_were_cut() {
+        let mut lines = Lines::default();
+
+        assert_eq!(lines.push(b"{\"a\""), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            lines.push(b":1}\n{}\n{\"b\""),
+            vec![b"{\"a\":1}".to_vec(), b"{}".to_vec()]
+        );
+        assert_eq!(lines.push(b":2}\n"), vec![b"{\"b\":2}".to_vec()]);
+    }
 
     fn round_trip_reply(reply: SessionReply, wire: Value) {
         assert_eq!(serde_json::to_value(&reply).unwrap(), wire);

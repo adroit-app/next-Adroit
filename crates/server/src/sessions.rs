@@ -44,6 +44,8 @@ pub struct Sessions {
     pub host: Vec<String>,
     /// The agents sessions can be started with, by name.
     pub agents: BTreeMap<String, Agent>,
+    /// The most bytes one message of a session may hold.
+    pub max_entry: u64,
 }
 
 /// A session as `<id>.json` records it.
@@ -178,6 +180,8 @@ impl Sessions {
             .arg(file("jsonl"))
             .arg("--cwd")
             .arg(&record.cwd)
+            .arg("--max-entry")
+            .arg(self.max_entry.to_string())
             .args(["--acp-sdk", &agent.acp_sdk, "--"])
             .args(&agent.command)
             .stdin(Stdio::null())
@@ -310,6 +314,7 @@ mod tests {
             dir: dir.path().join("sessions"),
             host,
             agents,
+            max_entry: 4096,
         };
         std::fs::create_dir(&sessions.dir).unwrap();
         (sessions, dir)
@@ -347,6 +352,8 @@ mod tests {
                 &log.display().to_string(),
                 "--cwd",
                 &cwd,
+                "--max-entry",
+                "4096",
                 "--acp-sdk",
                 "5.6.1",
                 "--",

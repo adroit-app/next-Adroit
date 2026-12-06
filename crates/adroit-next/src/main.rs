@@ -104,6 +104,10 @@ enum Command {
         /// About how many bytes the log keeps.
         #[arg(long, default_value_t = 64 << 20)]
         cap: u64,
+        /// The most bytes one message may hold, from a client or from the
+        /// agent.
+        #[arg(long, default_value_t = adroit_session_host::run::MAX_ENTRY)]
+        max_entry: u64,
         /// The directory the agent runs in [default: this one].
         #[arg(long)]
         cwd: Option<PathBuf>,
@@ -228,6 +232,7 @@ fn run(command: Command) -> Result<(), String> {
                     host: vec![program.display().to_string(), "session-host".into()],
                     terminal_host: vec![program.display().to_string(), "terminal-host".into()],
                     agents: settings.agents,
+                    max_entry: settings.sessions.max_entry,
                     tcp,
                     web,
                     page,
@@ -254,6 +259,7 @@ fn run(command: Command) -> Result<(), String> {
             socket,
             log,
             cap,
+            max_entry,
             cwd,
             acp_protocol,
             acp_sdk,
@@ -264,6 +270,7 @@ fn run(command: Command) -> Result<(), String> {
                     socket,
                     log,
                     cap,
+                    max_entry,
                     agent,
                     cwd,
                     acp: AcpRevision {

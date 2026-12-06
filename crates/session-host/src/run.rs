@@ -16,12 +16,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::{Hub, Out};
+use crate::line::Line;
 use crate::log::Log;
 use crate::router::ClientId;
 
@@ -32,6 +33,9 @@ pub struct Config {
     pub log: PathBuf,
     /// About how many bytes the log keeps.
     pub cap: u64,
+    /// The most bytes one message may hold, from a client or from the agent;
+    /// [`MAX_ENTRY`] unless set.
+    pub max_entry: u64,
     /// The program that speaks ACP on its standard input and output, and its
     /// arguments.
     pub agent: Vec<String>,
@@ -41,6 +45,11 @@ pub struct Config {
     pub acp: AcpRevision,
 }
 
+/// The most bytes one message may hold unless set otherwise. The largest
+/// request a Claude model takes is 32 MB, so a tool result larger than this
+/// could not go back to a model as it is anyway.
+pub const MAX_ENTRY: u64 = 32 << 20;
+
 enum Event {
     Connected(Outbox, oneshot::Sender<ClientId>),
     Request(ClientId, SessionRequest),
@@ -48,6 +57,7 @@ enum Event {
     Agent(Value),
     AgentEnded,
     AgentUnwritable(io::Error),
+    AgentTooLarge,
 }
 
 /// Runs the session until its agent ends or a client stops it; the agent is
@@ -69,7 +79,11 @@ pub async fn run(config: Config) -> io::Result<()> {
         .kill_on_drop(true)
         .spawn()?;
     let mut agent_in = agent.stdin.take().expect("piped");
-    let mut agent_out = BufReader::new(agent.stdout.take().expect("piped")).lines();
+    let max_entry = usize::try_from(config.max_entry).unwrap_or(usize::MAX);
+    let mut agent_out = crate::line::Lines::new(
+        BufReader::new(agent.stdout.take().expect("piped")),
+        max_entry,
+    );
 
     // The session is opened before any client is let in, so every client
     // finds it open; a host whose agent opens none ends, saying why.
@@ -94,6 +108,8 @@ pub async fn run(config: Config) -> io::Result<()> {
     tokio::spawn(read_agent(agent_out, events.clone()));
     // Written apart from the events, so an agent that stops reading holds up
     // no client, nor a client's stop.
+    // Room for the largest message and then some.
+    let backlog_max = config.max_entry.saturating_mul(2);
     let (to_agent, backlog) = {
         let (to_agent, queued) = mpsc::unbounded_channel();
         let backlog = Arc::new(AtomicU64::new(0));
@@ -108,7 +124,7 @@ pub async fn run(config: Config) -> io::Result<()> {
     // Room for a replay of the whole log and what follows it; a client
     // further behind than that is let go, to catch up from the log.
     let limit = config.cap.saturating_mul(2);
-    tokio::spawn(accept(listener, events, limit));
+    tokio::spawn(accept(listener, events, limit, max_entry));
 
     let mut clients: HashMap<ClientId, Outbox> = HashMap::new();
     while let Some(event) = inbox.recv().await {
@@ -128,6 +144,7 @@ pub async fn run(config: Config) -> io::Result<()> {
             Event::Agent(acp) => hub.from_agent(acp, now())?,
             Event::AgentEnded => return Ok(()),
             Event::AgentUnwritable(e) => return Err(e),
+            Event::AgentTooLarge => return Err(crate::handshake::too_large()),
         };
         // Whether a client is too far behind is judged once per event, before
         // anything of it is queued, so what one event sends (a whole replay,
@@ -154,7 +171,7 @@ pub async fn run(config: Config) -> io::Result<()> {
                     let len = line.len() as u64;
                     // An agent this far behind its input has stopped taking
                     // it; the session ends rather than hold the input.
-                    if backlog.fetch_add(len, Ordering::AcqRel) + len > AGENT_BACKLOG {
+                    if backlog.fetch_add(len, Ordering::AcqRel) + len > backlog_max {
                         return Err(io::Error::other("the agent takes no more input"));
                     }
                     let _ = to_agent.send(line);
@@ -170,9 +187,6 @@ pub async fn run(config: Config) -> io::Result<()> {
     }
     Ok(())
 }
-
-/// How many bytes may wait for the agent to read them.
-const AGENT_BACKLOG: u64 = 64 << 20;
 
 async fn write_agent(
     mut agent_in: ChildStdin,
@@ -195,22 +209,31 @@ async fn write_agent(
 }
 
 async fn read_agent(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut lines: crate::line::Lines<BufReader<ChildStdout>>,
     events: mpsc::UnboundedSender<Event>,
 ) {
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Ok(Some(line)) = lines.next().await {
         // ACP's stdio transport is one JSON message per line; anything else
         // is not ACP, and the session has no use for it.
-        if let Ok(acp) = serde_json::from_str(&line) {
+        let Line::Whole(line) = line else {
+            let _ = events.send(Event::AgentTooLarge);
+            return;
+        };
+        if let Ok(acp) = serde_json::from_slice(&line) {
             let _ = events.send(Event::Agent(acp));
         }
     }
     let _ = events.send(Event::AgentEnded);
 }
 
-async fn accept(listener: UnixListener, events: mpsc::UnboundedSender<Event>, limit: u64) {
+async fn accept(
+    listener: UnixListener,
+    events: mpsc::UnboundedSender<Event>,
+    limit: u64,
+    max_entry: usize,
+) {
     while let Ok((stream, _)) = listener.accept().await {
-        tokio::spawn(serve(stream, events.clone(), limit));
+        tokio::spawn(serve(stream, events.clone(), limit, max_entry));
     }
 }
 
@@ -251,7 +274,12 @@ fn line_of(reply: &SessionReply) -> serde_json::Result<Vec<u8>> {
     Ok(line)
 }
 
-async fn serve(stream: UnixStream, events: mpsc::UnboundedSender<Event>, limit: u64) {
+async fn serve(
+    stream: UnixStream,
+    events: mpsc::UnboundedSender<Event>,
+    limit: u64,
+    max_entry: usize,
+) {
     let (read, mut write) = stream.into_split();
     let (sender, mut replies) = mpsc::unbounded_channel::<Vec<u8>>();
     let queued = Arc::new(AtomicU64::new(0));
@@ -278,20 +306,21 @@ async fn serve(stream: UnixStream, events: mpsc::UnboundedSender<Event>, limit: 
             queued.fetch_sub(line.len() as u64, Ordering::AcqRel);
         }
     });
-    let mut lines = BufReader::new(read).lines();
+    let mut lines = crate::line::Lines::new(BufReader::new(read), max_entry);
     let read = async {
         loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => {
+            match lines.next().await {
+                Ok(Some(Line::Whole(line))) => {
                     // A line that is not a request ends the connection rather
                     // than being guessed at.
-                    let Ok(request) = serde_json::from_str(&line) else {
+                    let Ok(request) = serde_json::from_slice(&line) else {
                         break false;
                     };
                     if events.send(Event::Request(client, request)).is_err() {
                         break false;
                     }
                 }
+                Ok(Some(Line::TooLong)) => break false,
                 Ok(None) => break true,
                 Err(_) => break false,
             }

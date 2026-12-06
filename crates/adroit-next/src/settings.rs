@@ -5,6 +5,9 @@
 //! [agents.claude]
 //! command = ["claude-agent-acp"]
 //! acp_sdk = "5.6.1"
+//!
+//! [sessions]
+//! max_entry = 33554432
 //! ```
 
 use std::collections::BTreeMap;
@@ -20,6 +23,28 @@ pub struct Settings {
     /// The agents sessions can be started with, by name.
     #[serde(default)]
     pub agents: BTreeMap<String, Agent>,
+    #[serde(default)]
+    pub sessions: SessionSettings,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionSettings {
+    /// The most bytes one message of a session may hold, from a client or
+    /// from the agent.
+    #[serde(default = "max_entry")]
+    pub max_entry: u64,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        Self {
+            max_entry: max_entry(),
+        }
+    }
+}
+
+fn max_entry() -> u64 {
+    adroit_session_host::run::MAX_ENTRY
 }
 
 /// The settings in `path`; none when there is no file, since a machine that
@@ -88,6 +113,22 @@ mod tests {
 
         let settings = load(&dir.path().join("settings.toml")).unwrap();
 
+        assert!(settings.agents.is_empty());
+        assert_eq!(
+            settings.sessions.max_entry,
+            adroit_session_host::run::MAX_ENTRY
+        );
+    }
+
+    #[test]
+    fn the_most_a_session_message_may_hold_is_set_in_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[sessions]\nmax_entry = 1048576\n").unwrap();
+
+        let settings = load(&path).unwrap();
+
+        assert_eq!(settings.sessions.max_entry, 1 << 20);
         assert!(settings.agents.is_empty());
     }
 

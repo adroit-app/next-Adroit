@@ -6,7 +6,9 @@ use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
+
+use crate::line::{Line, Lines};
 
 /// Ids of the host's own requests. Strings, so they never meet the numbers
 /// the router gives clients' requests.
@@ -79,9 +81,12 @@ async fn ask(
     line.push(b'\n');
     to.write_all(&line).await?;
     to.flush().await?;
-    while let Some(line) = from.next_line().await? {
+    while let Some(line) = from.next().await? {
+        let Line::Whole(line) = line else {
+            return Err(too_large());
+        };
         // As anywhere else, a line that is not JSON is not ACP.
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         if message.get("method").is_none() && message["id"] == id {
@@ -97,6 +102,13 @@ async fn ask(
     Err(io::Error::other(format!(
         "the agent ended before it answered {method}"
     )))
+}
+
+/// Why the session ends when the agent sends a message longer than the most
+/// one may be: what it held cannot be read, so whatever waits on it would
+/// wait for good.
+pub fn too_large() -> io::Error {
+    io::Error::other("the agent sent a message larger than a session's message may be")
 }
 
 #[cfg(test)]
@@ -124,7 +136,7 @@ mod tests {
                 }
             }
         });
-        let mut lines = BufReader::new(host_read).lines();
+        let mut lines = Lines::new(BufReader::new(host_read), 4096);
         open(&mut host_write, &mut lines, Path::new("/work")).await
     }
 
@@ -171,6 +183,20 @@ mod tests {
         .unwrap();
 
         assert_eq!(opened.early, vec![update(1), update(2)]);
+    }
+
+    #[tokio::test]
+    async fn a_message_longer_than_the_most_while_opening_is_an_error() {
+        let error = open_with(|request| {
+            vec![
+                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"pad": "x".repeat(8192)}}),
+                result(request, json!({"sessionId": "s1"})),
+            ]
+        })
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), too_large().to_string());
     }
 
     #[tokio::test]

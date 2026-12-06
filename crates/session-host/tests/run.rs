@@ -69,6 +69,7 @@ fn config(dir: &Path) -> Config {
         socket: dir.join("session.sock"),
         log: dir.join("log.jsonl"),
         cap: u64::MAX,
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         agent: vec!["perl".into(), agent.display().to_string()],
         cwd: None,
         acp: AcpRevision {
@@ -398,4 +399,53 @@ async fn an_agent_that_takes_no_more_input_ends_the_session_rather_than_have_it_
     .unwrap();
 
     assert!(ended.is_err(), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_message_from_the_agent_longer_than_an_entry_may_be_ends_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        max_entry: 4096,
+        ..config(dir.path())
+    };
+    config.agent.push("big=8192".into());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut desk = Client::connect(&socket).await;
+    desk.subscribe().await;
+
+    desk.send(SessionRequest::Acp {
+        acp: json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
+    })
+    .await;
+
+    assert_eq!(desk.entry().await["method"], "session/prompt");
+    let ended = tokio::time::timeout(Duration::from_secs(5), host)
+        .await
+        .expect("the session ends")
+        .unwrap();
+    assert!(ended.is_err(), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_client_that_sends_a_line_longer_than_an_entry_may_be_is_let_go_and_the_session_goes_on()
+{
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(Config {
+        max_entry: 4096,
+        ..config(dir.path())
+    }));
+    let socket = dir.path().join("session.sock");
+    let mut flooder = Client::connect(&socket).await;
+    let mut other = Client::connect(&socket).await;
+
+    // Never ended, so a host that reads whole lines would hold all of it.
+    let _ = flooder.write.write_all(&vec![b'x'; 1 << 20]).await;
+
+    let end = tokio::time::timeout(Duration::from_secs(5), flooder.lines.next_line())
+        .await
+        .expect("the host lets the client go");
+    assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
+    other.send(SessionRequest::Status).await;
+    assert!(matches!(other.next().await, SessionReply::Status { .. }));
 }

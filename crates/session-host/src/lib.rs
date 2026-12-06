@@ -2,6 +2,7 @@
 
 pub mod handshake;
 pub mod hub;
+pub mod line;
 pub mod log;
 pub mod router;
 pub mod run;

@@ -17,6 +17,7 @@ async fn start(state: &Path, page: Option<&Path>) -> SocketAddr {
         host: vec![],
         terminal_host: vec![],
         agents: Default::default(),
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         tcp: None,
         web: Some(web),
         page: page.map(Path::to_path_buf),

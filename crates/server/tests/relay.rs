@@ -1,12 +1,13 @@
 //! A client linked over Adroit Link reaching a session host through the
 //! server's relay.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use adroit_link::{Accepted, Identity, Origin, PeerFile, Server, byte_stream, connect};
-use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
+use adroit_protocol::session::{AcpRevision, Lines, SessionReply, SessionRequest, line};
 use adroit_server::relay::{relay, socket_for};
 use adroit_session_host::run::{Config, run};
 use serde_json::json;
@@ -26,6 +27,7 @@ fn host(dir: &Path) -> PathBuf {
         socket: socket.clone(),
         log: dir.join("s1.jsonl"),
         cap: u64::MAX,
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         agent: vec!["perl".into(), agent.display().to_string()],
         cwd: None,
         acp: AcpRevision {
@@ -36,13 +38,30 @@ fn host(dir: &Path) -> PathBuf {
     socket
 }
 
-async fn reply(stream: &mut adroit_link::Stream) -> SessionReply {
-    let message = tokio::time::timeout(Duration::from_secs(5), stream.recv())
-        .await
-        .expect("a reply in time")
-        .unwrap()
-        .expect("the stream stays open");
-    serde_json::from_slice(&message).unwrap()
+/// A client's end of a session stream: what it sends, and the lines read out
+/// of what it receives.
+struct Client {
+    stream: adroit_link::Stream,
+    lines: Lines,
+    read: VecDeque<Vec<u8>>,
+}
+
+impl Client {
+    async fn send(&self, request: SessionRequest) {
+        self.stream.send(line(&request).unwrap()).await.unwrap();
+    }
+
+    async fn reply(&mut self) -> SessionReply {
+        while self.read.is_empty() {
+            let message = tokio::time::timeout(Duration::from_secs(10), self.stream.recv())
+                .await
+                .expect("a reply in time")
+                .unwrap()
+                .expect("the stream stays open");
+            self.read.extend(self.lines.push(&message));
+        }
+        serde_json::from_slice(&self.read.pop_front().unwrap()).unwrap()
+    }
 }
 
 /// A client linked to a server that relays its one stream, `session/s1`,
@@ -51,7 +70,7 @@ async fn linked(
     dir: &Path,
 ) -> (
     adroit_link::Connection,
-    adroit_link::Stream,
+    Client,
     tokio::task::JoinHandle<std::io::Result<()>>,
 ) {
     host(dir);
@@ -81,64 +100,65 @@ async fn linked(
     let connection = connect(read, write, &Identity::generate(), known)
         .await
         .unwrap();
-    let stream = connection.open("session/s1").unwrap();
-    (connection, stream, relayed)
+    let client = Client {
+        stream: connection.open("session/s1").unwrap(),
+        lines: Lines::default(),
+        read: VecDeque::new(),
+    };
+    (connection, client, relayed)
 }
 
 #[tokio::test]
 async fn a_client_that_ends_its_side_after_asking_is_still_answered() {
     let dir = tempfile::tempdir().unwrap();
-    let (_connection, mut stream, _) = linked(dir.path()).await;
+    let (_connection, mut client, _) = linked(dir.path()).await;
 
-    stream
-        .send(serde_json::to_vec(&SessionRequest::Status).unwrap())
-        .await
-        .unwrap();
-    stream.finish();
+    client.send(SessionRequest::Status).await;
+    client.stream.finish();
 
-    assert!(matches!(
-        reply(&mut stream).await,
-        SessionReply::Status { .. }
-    ));
+    assert!(matches!(client.reply().await, SessionReply::Status { .. }));
 }
 
 #[tokio::test]
-async fn a_message_holding_a_newline_ends_the_relay() {
+async fn an_envelope_larger_than_a_link_message_goes_and_comes_back_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let (_connection, stream, relayed) = linked(dir.path()).await;
+    let (_connection, mut client, _) = linked(dir.path()).await;
+    client.send(SessionRequest::Subscribe { from: 1 }).await;
+    assert!(matches!(client.reply().await, SessionReply::Hello { .. }));
+    assert_eq!(client.reply().await, SessionReply::CaughtUp { last: 0 });
+    let text = "x".repeat(adroit_link::MAX_MESSAGE + (1 << 20));
+    let prompt = json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+        "params": {"prompt": [{"type": "text", "text": text}]}});
+    let request = line(&SessionRequest::Acp {
+        acp: prompt.clone(),
+    })
+    .unwrap();
 
-    stream.send(b"{}\n{}".to_vec()).await.unwrap();
+    for piece in request.chunks(adroit_link::MAX_MESSAGE) {
+        client.stream.send(piece).await.unwrap();
+    }
 
-    tokio::time::timeout(Duration::from_secs(5), relayed)
-        .await
-        .expect("the relay ends")
-        .unwrap()
-        .unwrap_err();
+    let SessionReply::Entry(entry) = client.reply().await else {
+        panic!("expected the prompt as an entry");
+    };
+    assert!(entry.acp == prompt, "the prompt came back changed");
 }
 
 #[tokio::test]
 async fn a_linked_client_subscribes_and_prompts_a_session_through_the_relay() {
     let dir = tempfile::tempdir().unwrap();
-    let (_connection, mut stream, _) = linked(dir.path()).await;
+    let (_connection, mut client, _) = linked(dir.path()).await;
 
-    let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
-    stream
-        .send(send(SessionRequest::Subscribe { from: 1 }))
-        .await
-        .unwrap();
-    assert!(matches!(
-        reply(&mut stream).await,
-        SessionReply::Hello { .. }
-    ));
-    assert_eq!(reply(&mut stream).await, SessionReply::CaughtUp { last: 0 });
-    stream
-        .send(send(SessionRequest::Acp {
+    client.send(SessionRequest::Subscribe { from: 1 }).await;
+    assert!(matches!(client.reply().await, SessionReply::Hello { .. }));
+    assert_eq!(client.reply().await, SessionReply::CaughtUp { last: 0 });
+    client
+        .send(SessionRequest::Acp {
             acp: json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}),
-        }))
-        .await
-        .unwrap();
+        })
+        .await;
 
-    let SessionReply::Entry(entry) = reply(&mut stream).await else {
+    let SessionReply::Entry(entry) = client.reply().await else {
         panic!("expected the prompt as an entry");
     };
     assert_eq!(entry.acp["method"], "session/prompt");

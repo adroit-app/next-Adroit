@@ -28,6 +28,7 @@ async fn start_with_web(state: &Path) -> (SocketAddr, SocketAddr) {
         host: vec![],
         terminal_host: vec![],
         agents: Default::default(),
+        max_entry: adroit_session_host::run::MAX_ENTRY,
         tcp: Some(tcp),
         web: Some(web),
         page: None,

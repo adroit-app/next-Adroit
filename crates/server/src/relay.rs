@@ -1,16 +1,18 @@
 //! A client's session stream, carried to the session's host.
 //!
-//! A link stream carries whole messages and a session host's socket carries
-//! lines, one envelope each; the relay turns one into the other and reads
-//! neither. What a client may ask of a session is the session host's to
-//! decide, so the relay stays a pipe.
+//! Both carry the session's lines as one run of bytes, so the relay passes
+//! the bytes on as they come and reads no line. What a client may ask of a
+//! session is the session host's to decide, so the relay stays a pipe.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use adroit_link::Stream;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+
+/// The most bytes the relay sends the client at once.
+const PIECE: usize = 256 << 10;
 
 /// The socket of the session a stream named `session/<id>` is for, among
 /// the session hosts' sockets in `dir`; `None` for any other stream, and for
@@ -36,22 +38,23 @@ pub async fn relay(stream: Stream, socket: &Path) -> io::Result<()> {
     let (to_client, mut from_client) = stream.split();
 
     let up = async {
-        while let Some(mut message) = from_client.recv().await.map_err(io::Error::other)? {
-            // A newline would end the line early and let the rest be read as
-            // a second request the client never framed.
-            if message.contains(&b'\n') {
-                to_client.reset("a message holds a newline");
-                return Err(io::Error::other("a message holds a newline"));
-            }
-            message.push(b'\n');
+        while let Some(message) = from_client.recv().await.map_err(io::Error::other)? {
             to_host.write_all(&message).await?;
         }
         to_host.shutdown().await
     };
     let down = async {
-        let mut lines = BufReader::new(from_host).lines();
-        while let Some(line) = lines.next_line().await? {
-            to_client.send(line).await.map_err(io::Error::other)?;
+        let mut from_host = from_host;
+        let mut buffer = vec![0; PIECE];
+        loop {
+            let read = from_host.read(&mut buffer).await?;
+            if read == 0 {
+                break;
+            }
+            to_client
+                .send(&buffer[..read])
+                .await
+                .map_err(io::Error::other)?;
         }
         to_client.finish();
         Ok::<_, io::Error>(())
