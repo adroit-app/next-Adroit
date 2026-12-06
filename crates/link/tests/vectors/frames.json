@@ -1,0 +1,26 @@
+[
+  {
+    "bytes": "010000000173657373696f6e2f30613162",
+    "frame": "open"
+  },
+  {
+    "bytes": "0200000001017b226f70223a22737562736372696265222c2266726f6d223a317d",
+    "frame": "data, last fragment"
+  },
+  {
+    "bytes": "020000000200ffffff",
+    "frame": "data, more to come"
+  },
+  {
+    "bytes": "0300000003",
+    "frame": "end"
+  },
+  {
+    "bytes": "04000000046e6f20737563682073657373696f6e",
+    "frame": "reset"
+  },
+  {
+    "bytes": "050000000500100000",
+    "frame": "credit"
+  }
+]

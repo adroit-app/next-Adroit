@@ -25,7 +25,8 @@ fmt-check:
 # Lint with every warning as an error.
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p adroit-link-web --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p adroit-link-web -p adroit-link --no-default-features --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p adroit-link --no-default-features --all-targets -- -D warnings
     bunx biome lint --error-on-warnings .
 
 # Build Adroit Link for the browser into packages/link/wasm.

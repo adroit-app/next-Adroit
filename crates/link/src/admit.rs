@@ -1,0 +1,112 @@
+//! How a server admits a link and a client is let in: after the handshake,
+//! the server says whether it knows the client's key, and a link it admits
+//! becomes a multiplexed connection.
+
+#[cfg(feature = "native")]
+use std::sync::Arc;
+
+use crate::{Connection, Error, Fingerprint, Identity, Role, Want, WireRead, WireWrite, initiate};
+#[cfg(feature = "native")]
+use crate::{PairError, Pairing, Peers, respond};
+
+const WELCOME: u8 = 1;
+const REFUSED: u8 = 2;
+
+/// Where a link came from, as its transport tells the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// This machine's socket, from a process of the server's own user. Its
+    /// key is registered with no pairing, since that user could read the
+    /// server's keys anyway.
+    SameUser,
+    /// Anywhere else: only a client that paired is admitted.
+    Elsewhere,
+}
+
+#[cfg(feature = "native")]
+/// What [`Server::accept`] made of a link.
+pub enum Accepted {
+    Link(Connection),
+    /// The link asked to pair, and paired this client.
+    Paired(Fingerprint),
+}
+
+#[cfg(feature = "native")]
+/// The name a client of the server's own user is recorded under.
+pub const SAME_USER: &str = "this machine";
+
+#[cfg(feature = "native")]
+/// A server's side of every link.
+pub struct Server {
+    identity: Identity,
+    peers: Arc<dyn Peers>,
+    pairing: Arc<Pairing>,
+}
+
+#[cfg(feature = "native")]
+impl Server {
+    pub fn new(identity: Identity, peers: Arc<dyn Peers>) -> Self {
+        let pairing = Arc::new(Pairing::new(identity.fingerprint(), peers.clone()));
+        Self {
+            identity,
+            peers,
+            pairing,
+        }
+    }
+
+    pub fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    pub fn pairing(&self) -> &Arc<Pairing> {
+        &self.pairing
+    }
+
+    /// Answers one link, admitting the client when its key is known or it
+    /// comes from the server's own user, or pairing it when it asks to.
+    pub async fn accept<R: WireRead, W: WireWrite>(
+        &self,
+        read: R,
+        write: W,
+        origin: Origin,
+    ) -> Result<Accepted, PairError> {
+        let (mut secure, want) = respond(read, write, &self.identity).await?;
+        match want {
+            Want::Pair => Ok(Accepted::Paired(self.pairing.serve(secure).await?)),
+            Want::Link => {
+                let client = secure.remote;
+                if !self.peers.knows(&client) {
+                    if origin != Origin::SameUser {
+                        let mut refusal = vec![REFUSED];
+                        refusal.extend_from_slice(b"this key has not paired");
+                        let _ = secure.write.send(&refusal).await;
+                        let _ = secure.write.close().await;
+                        return Err(Error::Refused("this key has not paired".into()).into());
+                    }
+                    self.peers.enroll(client, SAME_USER)?;
+                }
+                secure.write.send(&[WELCOME]).await?;
+                Ok(Accepted::Link(Connection::new(secure, Role::Server)))
+            }
+        }
+    }
+}
+
+/// Links to the server whose key is `server`, as a client it knows.
+pub async fn connect<R: WireRead, W: WireWrite>(
+    read: R,
+    write: W,
+    identity: &Identity,
+    server: Fingerprint,
+) -> Result<Connection, Error> {
+    let mut secure = initiate(read, write, identity, Some(server), Want::Link).await?;
+    let answer = crate::rt::timeout(crate::HANDSHAKE, secure.read.recv())
+        .await
+        .map_err(|_| Error::Timeout)??
+        .ok_or(Error::Closed)?;
+    match answer.split_first() {
+        Some((&WELCOME, [])) => Ok(Connection::new(secure, Role::Client)),
+        Some((&REFUSED, reason)) => Err(Error::Refused(String::from_utf8_lossy(reason).into())),
+        _ => Err(Error::Protocol("the server's admission did not read")),
+    }
+}

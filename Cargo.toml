@@ -15,9 +15,20 @@ serde = { version = "1.0.229", features = ["derive"] }
 adroit-protocol = { path = "crates/protocol", version = "0.0.0" }
 adroit-session-host = { path = "crates/session-host", version = "0.0.0" }
 adroit-server = { path = "crates/server", version = "0.0.0" }
-# The secure channel every client speaks, pinned by revision: change it in
-# adroit-app/adroit-link, never here.
-adroit-link = { git = "https://github.com/adroit-app/adroit-link", rev = "d53c8f48cd613f5066e488955510c53b9f337495", default-features = false }
+# Without its native half unless a crate asks for it, so the browser build
+# pulls in no sockets it cannot use.
+adroit-link = { path = "crates/link", version = "0.0.0", default-features = false }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+getrandom = "0.4.3"
+hex = "0.4.3"
+hkdf = "0.13.0"
+hmac = "0.13.0"
+libc = "0.2.191"
+sha2 = "0.11.3"
+snow = { version = "0.10.3", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-sha2", "use-getrandom"] }
+spake2 = "0.4.0"
+thiserror = "2.0.21"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time", "fs"] }

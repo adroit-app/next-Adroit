@@ -35,11 +35,15 @@ listens on its own port.
   untyped by this repository. What Adroit types itself is the envelope and
   its own streams (`crates/protocol`). When ACP lacks something, it belongs
   in `adroit-app/acp-adapter` as an extension, not in a local vocabulary.
-- **Borrowed parts stay where they live.** The secure channel is
-  `adroit-app/adroit-link`'s `link` crate, the agents are reached through
+- **Borrowed parts stay where they live.** The agents are reached through
   `adroit-app/acp-adapter`, and the conversation is drawn by
   `adroit-app/adroit-chat`. Each is pinned by revision; change it there,
   never with a local copy here.
+- **The link's wire is specified.** A change to what Adroit Link puts on the
+  wire changes `docs/spec/link.md` and the vectors in the same change. Write
+  vectors afresh with
+  `ADROIT_LINK_WRITE_VECTORS=1 cargo test -p adroit-link --test conformance`
+  only when the spec changed with them.
 
 ## Quality gate
 
@@ -53,6 +57,8 @@ Run `just ci` before reporting a change as done. CI runs the same recipe.
 | `crates/session-host/` | one running session: its agent, its log, and every client that watches it |
 | `crates/server/` | what a machine serves over Adroit Link: its sessions, reached through their session hosts |
 | `crates/adroit-next/` | the `adroit-next` program: the server, and the session hosts it runs |
+| `crates/link/` | Adroit Link: keys, transports, the Noise handshake, multiplexed streams, admission, pairing and local registration |
+| `crates/link/tests/vectors/` | the link's wire format's fixed vectors |
 | `crates/link-web/` | Adroit Link for the browser, built to WebAssembly (`just wasm`) |
 | `packages/` | the TypeScript packages: the UI and what it is built from |
 | `packages/link/` | Adroit Link for the TypeScript UI, with types, over `crates/link-web` |
@@ -89,8 +95,7 @@ Scoped Commits:
 | `session-host` | `crates/session-host/` |
 | `server` | `crates/server/` |
 | `app` | `crates/adroit-next/` |
-| `link-web` | `crates/link-web/` |
-| `link` | `packages/link/` |
+| `link` | `crates/link/`, `crates/link-web/`, `packages/link/` |
 | `docs` | `docs/concept.md`, `README.md`, `AGENTS.md`, `LICENSE` |
 | `adr` | `docs/adr/` |
 | `spec` | `docs/spec/` |
