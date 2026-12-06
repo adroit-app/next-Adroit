@@ -6,3 +6,4 @@ pub mod pairing;
 pub mod relay;
 pub mod serve;
 pub mod sessions;
+pub mod terminals;

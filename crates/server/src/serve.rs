@@ -9,7 +9,9 @@
 //! - `peers.json`, the devices it knows;
 //! - `link.sock`, where this user's clients link;
 //! - `sessions/`, each running session's host socket and log;
-//! - `hosts/`, the copies of the program session hosts run from.
+//! - `terminals/`, the terminal host's socket and what it keeps of itself;
+//! - `hosts/`, the copies of the program session hosts and the terminal host
+//!   run from.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -26,12 +28,14 @@ use tokio::net::{TcpListener, UnixListener};
 
 use crate::relay::{relay, socket_for};
 use crate::sessions::{Agent, Sessions};
+use crate::terminals::Terminals;
 use adroit_protocol::sessions::SessionsRequest;
+use adroit_protocol::terminals::TerminalsRequest;
 
 /// How long a browser has to finish its WebSocket upgrade.
 const UPGRADE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How often a watch looks at the sessions again.
+/// How often a watch looks at the sessions or the terminals again.
 const WATCH: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The folder in `state` that holds the copies of the program session hosts
@@ -45,12 +49,20 @@ pub fn sessions_in(state: &Path) -> PathBuf {
     state.join("sessions")
 }
 
+/// The folder in `state` that holds the terminal host's files.
+pub fn terminals_in(state: &Path) -> PathBuf {
+    state.join("terminals")
+}
+
 pub struct Config {
     /// The server's state folder.
     pub state: PathBuf,
     /// The program that runs one session host, and the arguments before its
     /// own.
     pub host: Vec<String>,
+    /// The program that runs the terminal host, and the arguments before its
+    /// own.
+    pub terminal_host: Vec<String>,
     /// The agents sessions can be started with, by name.
     pub agents: BTreeMap<String, Agent>,
     /// Where paired devices link, if anywhere.
@@ -67,6 +79,7 @@ struct Shared {
     server: Server,
     peers: Arc<PeerFile>,
     sessions: Sessions,
+    terminals: Terminals,
 }
 
 /// Serves until a listening socket fails.
@@ -77,6 +90,8 @@ pub async fn serve(config: Config) -> io::Result<()> {
     // socket over and sweep away the program copies its sessions start from.
     let _lock = lock(&state)?;
     private_dir(&sessions_in(&state))?;
+    // The terminal host listens only in a folder of this user's alone.
+    private_dir(&terminals_in(&state))?;
     let identity = Identity::load_or_create(state.join("key")).map_err(io::Error::other)?;
     let peers = Arc::new(PeerFile::open(state.join("peers.json"))?);
     // The fingerprint is left before the socket listens, so a client that
@@ -96,12 +111,14 @@ pub async fn serve(config: Config) -> io::Result<()> {
             host: config.host,
             agents: config.agents,
         },
+        terminals: Terminals::new(terminals_in(&state), config.terminal_host),
     });
     // Copies no running host uses and that will start no new one go; the
     // copy of an updated program's predecessor stays while a session it
-    // hosts runs.
+    // hosts runs, or while the terminal host it started runs.
     let mut keep = shared.sessions.running_hosts().await?;
     keep.extend(shared.sessions.host.first().map(PathBuf::from));
+    keep.extend(shared.terminals.running_host().await);
     crate::hosts::sweep(&hosts_in(&state), &keep)?;
     let local = {
         let shared = shared.clone();
@@ -191,12 +208,17 @@ async fn route(mut connection: Connection, shared: Arc<Shared>, origin: Origin) 
 async fn answer(stream: Stream, shared: &Shared, origin: Origin) {
     match stream.name() {
         "sessions" => answer_sessions(stream, &shared.sessions).await,
+        "terminals" => answer_terminals(stream, &shared.terminals).await,
         // Pairing admits devices, so only the machine's own user decides it.
         "pairing" if origin == Origin::SameUser => {
             answer_once(stream, async |request| {
                 crate::pairing::answer(shared.server.pairing(), &shared.peers, request).await
             })
             .await;
+        }
+        name if name.starts_with("terminal/") => {
+            let id = name["terminal/".len()..].to_string();
+            shared.terminals.carry(stream, id).await;
         }
         name => match socket_for(&shared.sessions.dir, name) {
             // The relay resets the stream itself when the session is not
@@ -227,9 +249,38 @@ async fn answer_sessions(mut stream: Stream, sessions: &Sessions) {
     // Polled rather than told: whether a host waits, and whether it still
     // runs, is known only to the host, and a host can end with no word to
     // the server.
+    watch(stream, || sessions.answer(SessionsRequest::List)).await;
+}
+
+/// Answers a `terminals` stream as [`answer_sessions`] answers a `sessions`
+/// one.
+async fn answer_terminals(mut stream: Stream, terminals: &Terminals) {
+    let Ok(Some(message)) = stream.recv().await else {
+        return;
+    };
+    let Ok(request) = serde_json::from_slice::<TerminalsRequest>(&message) else {
+        stream.reset("the request does not read");
+        return;
+    };
+    if request != TerminalsRequest::Watch {
+        send(&stream, &terminals.answer(request).await).await;
+        stream.finish();
+        return;
+    }
+    // Polled rather than told: felis tells no one of a terminal starting or
+    // ending but a subscriber of its own, and the list is small.
+    watch(stream, || terminals.answer(TerminalsRequest::List)).await;
+}
+
+/// Sends what `list` answers, and again each time it answers differently,
+/// until the client ends the stream.
+async fn watch<Reply: Serialize + PartialEq, Asked: Future<Output = Reply>>(
+    mut stream: Stream,
+    list: impl Fn() -> Asked,
+) {
     let mut last = None;
     loop {
-        let reply = sessions.answer(SessionsRequest::List).await;
+        let reply = list().await;
         if last.as_ref() != Some(&reply) {
             if !send(&stream, &reply).await {
                 return;

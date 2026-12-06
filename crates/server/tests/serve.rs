@@ -40,6 +40,7 @@ fn config(state: &Path) -> Config {
     Config {
         state: state.to_path_buf(),
         host: vec![],
+        terminal_host: vec![],
         agents: Default::default(),
         tcp: None,
         web: None,
@@ -163,6 +164,7 @@ async fn a_client_starts_a_session_then_finds_it_in_the_list() {
     .into();
     tokio::spawn(serve(Config {
         host: vec!["perl".into(), host.display().to_string()],
+        terminal_host: vec![],
         agents,
         ..config(&state)
     }));
@@ -226,6 +228,7 @@ async fn a_watching_client_is_sent_the_list_then_each_change_to_it() {
     .into();
     tokio::spawn(serve(Config {
         host: vec!["perl".into(), host.display().to_string()],
+        terminal_host: vec![],
         agents,
         ..config(&state)
     }));

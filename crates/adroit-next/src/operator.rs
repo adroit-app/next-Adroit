@@ -1,5 +1,6 @@
 //! What this machine's user does from the command line through the server:
-//! listing sessions, pairing devices, listing them and forgetting them.
+//! listing sessions and terminals, starting and stopping terminals, pairing
+//! devices, listing them and forgetting them.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 use adroit_link::{Connection, Identity, byte_stream, connect, local};
 use adroit_protocol::pairing::{PairingReply, PairingRequest};
 use adroit_protocol::sessions::{Session, SessionsReply, SessionsRequest};
+use adroit_protocol::terminals::{Terminal, TerminalsReply, TerminalsRequest};
 use tokio::net::UnixStream;
 
 /// Links to the server whose state folder is `state`, as a client of its own
@@ -162,6 +164,71 @@ pub async fn sessions(state: &Path) -> Result<(), String> {
     }
 }
 
+async fn ask_terminals(
+    connection: &Connection,
+    request: TerminalsRequest,
+) -> Result<TerminalsReply, String> {
+    let mut stream = connection.open("terminals").map_err(|e| e.to_string())?;
+    let request = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    stream.send(request).await.map_err(|e| e.to_string())?;
+    let reply = stream
+        .recv()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the server ended the stream with no answer")?;
+    match serde_json::from_slice(&reply).map_err(|e| e.to_string())? {
+        TerminalsReply::Refused { reason } => Err(reason),
+        reply => Ok(reply),
+    }
+}
+
+pub async fn terminals(state: &Path) -> Result<(), String> {
+    let connection = link(state).await?;
+    let TerminalsReply::Terminals { terminals } =
+        ask_terminals(&connection, TerminalsRequest::List).await?
+    else {
+        return Err("the server answered something other than the terminals".into());
+    };
+    for terminal in &terminals {
+        println!("{}", terminal_line(terminal));
+    }
+    Ok(())
+}
+
+pub async fn start_terminal(state: &Path, request: TerminalsRequest) -> Result<(), String> {
+    let connection = link(state).await?;
+    let TerminalsReply::Started { terminal } = ask_terminals(&connection, request).await? else {
+        return Err("the server answered something other than the terminal started".into());
+    };
+    println!("{}", terminal.id);
+    Ok(())
+}
+
+pub async fn stop_terminal(state: &Path, id: String) -> Result<(), String> {
+    let connection = link(state).await?;
+    ask_terminals(&connection, TerminalsRequest::Stop { id }).await?;
+    Ok(())
+}
+
+/// A terminal as `terminal list` shows it: its id, whether its program runs,
+/// its size, where it works and its title.
+fn terminal_line(terminal: &Terminal) -> String {
+    let state = if terminal.running {
+        "running"
+    } else {
+        "exited"
+    };
+    let cwd = terminal.cwd.as_deref().unwrap_or("-");
+    let line = format!(
+        "{}  {state}  {}x{}  {cwd}",
+        terminal.id, terminal.cols, terminal.rows
+    );
+    match &terminal.title {
+        Some(title) if !title.is_empty() => format!("{line}  {title}"),
+        _ => line,
+    }
+}
+
 /// A session as `sessions` shows it: its id, whether it runs and waits on
 /// the user, its agent and where it works.
 fn line(session: &Session) -> String {
@@ -196,5 +263,36 @@ mod tests {
         assert_eq!(line(&session(true, false)), "s1  running  claude  /work");
         assert_eq!(line(&session(true, true)), "s1  waiting  claude  /work");
         assert_eq!(line(&session(false, false)), "s1  stopped  claude  /work");
+    }
+
+    fn terminal(running: bool, cwd: Option<&str>, title: Option<&str>) -> Terminal {
+        Terminal {
+            id: "t1".into(),
+            cwd: cwd.map(Into::into),
+            title: title.map(Into::into),
+            running,
+            cols: 80,
+            rows: 24,
+        }
+    }
+
+    #[test]
+    fn a_terminal_is_shown_with_whether_it_runs_its_size_where_it_works_and_its_title() {
+        assert_eq!(
+            terminal_line(&terminal(true, Some("/work"), Some("vim"))),
+            "t1  running  80x24  /work  vim"
+        );
+        assert_eq!(
+            terminal_line(&terminal(false, Some("/work"), None)),
+            "t1  exited  80x24  /work"
+        );
+    }
+
+    #[test]
+    fn a_terminal_that_told_nothing_of_itself_is_shown_without_a_place_or_title() {
+        assert_eq!(
+            terminal_line(&terminal(true, None, Some(""))),
+            "t1  running  80x24  -"
+        );
     }
 }

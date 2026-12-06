@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use adroit_protocol::session::AcpRevision;
+use adroit_protocol::terminals::TerminalsRequest;
 use clap::{Args, Parser, Subcommand};
 
 mod operator;
@@ -117,6 +118,50 @@ enum Command {
         #[arg(last = true, required = true)]
         agent: Vec<String>,
     },
+    /// List, start and stop this machine's terminals.
+    Terminal {
+        #[command(subcommand)]
+        command: TerminalCommand,
+    },
+    /// Keep this machine's terminals, apart from the server that starts it.
+    TerminalHost {
+        /// Where the server connects.
+        #[arg(long)]
+        socket: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum TerminalCommand {
+    /// List this machine's terminals, and whether each still runs.
+    List {
+        #[command(flatten)]
+        state: State,
+    },
+    /// Start a terminal, and print its id.
+    Start {
+        #[command(flatten)]
+        state: State,
+        /// The directory it runs in [default: this one].
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// How many columns wide it starts; a window resizes it.
+        #[arg(long, default_value_t = 80)]
+        cols: u16,
+        /// How many rows high it starts; a window resizes it.
+        #[arg(long, default_value_t = 24)]
+        rows: u16,
+        /// The program it runs, and its arguments [default: your shell].
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// Stop a terminal, hanging up its program.
+    Stop {
+        #[command(flatten)]
+        state: State,
+        /// The terminal's id, as `terminal list` lists it.
+        id: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -130,6 +175,11 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<(), String> {
+    // Run before any runtime of this program's: felis's daemon builds its
+    // own, and sets up its own logging.
+    if let Command::TerminalHost { socket } = &command {
+        return adroit_term::serve(socket);
+    }
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     match command {
         Command::Serve {
@@ -152,7 +202,10 @@ fn run(command: Command) -> Result<(), String> {
                 .ok_or("no settings file: set HOME or pass --settings")?;
             let settings = settings::load(&settings)?;
             // Session hosts are this same program, so a host always speaks
-            // the envelope of the server that started it.
+            // the envelope of the server that started it. The terminal host
+            // is too: felis's daemon is built into it, rather than run as
+            // felis's own binary, so the felis it speaks is the felis the
+            // server attaches with, and nothing else needs installing.
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let bind = |address: SocketAddr, off: bool| {
                 (!off)
@@ -173,6 +226,7 @@ fn run(command: Command) -> Result<(), String> {
                 .block_on(adroit_server::serve::serve(adroit_server::serve::Config {
                     state,
                     host: vec![program.display().to_string(), "session-host".into()],
+                    terminal_host: vec![program.display().to_string(), "terminal-host".into()],
                     agents: settings.agents,
                     tcp,
                     web,
@@ -219,6 +273,43 @@ fn run(command: Command) -> Result<(), String> {
                 },
             ))
             .map_err(|e| e.to_string()),
+        Command::Terminal { command } => match command {
+            TerminalCommand::List { state } => {
+                let state = state.resolve()?;
+                runtime.block_on(operator::terminals(&state))
+            }
+            TerminalCommand::Start {
+                state,
+                cwd,
+                cols,
+                rows,
+                command,
+            } => {
+                let state = state.resolve()?;
+                let cwd = match cwd {
+                    Some(cwd) => cwd,
+                    None => std::env::current_dir().map_err(|e| e.to_string())?,
+                };
+                // The server takes absolute paths only, and resolves none
+                // against a folder of its own.
+                let cwd = std::path::absolute(&cwd).map_err(|e| e.to_string())?;
+                runtime.block_on(operator::start_terminal(
+                    &state,
+                    TerminalsRequest::Start {
+                        cwd: cwd.display().to_string(),
+                        command,
+                        cols,
+                        rows,
+                    },
+                ))
+            }
+            TerminalCommand::Stop { state, id } => {
+                let state = state.resolve()?;
+                runtime.block_on(operator::stop_terminal(&state, id))
+            }
+        },
+        // Run above, apart from this runtime.
+        Command::TerminalHost { .. } => unreachable!(),
     }
 }
 

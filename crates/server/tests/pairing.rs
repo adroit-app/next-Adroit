@@ -26,6 +26,7 @@ async fn start_with_web(state: &Path) -> (SocketAddr, SocketAddr) {
     tokio::spawn(serve(Config {
         state: state.to_path_buf(),
         host: vec![],
+        terminal_host: vec![],
         agents: Default::default(),
         tcp: Some(tcp),
         web: Some(web),

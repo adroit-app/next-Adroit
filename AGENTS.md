@@ -38,7 +38,9 @@ listens on its own port.
 - **Borrowed parts stay where they live.** The agents are reached through
   `adroit-app/acp-adapter`, and the conversation is drawn by
   `adroit-app/adroit-chat`. Each is pinned by revision; change it there,
-  never with a local copy here.
+  never with a local copy here. Terminals are kept and drawn by felis
+  (`felis-terminal/felis`), pinned the same way; felis is not Adroit's, so
+  it is used as it is and never changed.
 - **The link's wire is specified.** A change to what Adroit Link puts on the
   wire changes `docs/spec/link.md` and the vectors in the same change. Write
   vectors afresh with
@@ -55,8 +57,9 @@ Run `just ci` before reporting a change as done. CI runs the same recipe.
 | --- | --- |
 | `crates/protocol/` | the envelope and the streams Adroit types itself |
 | `crates/session-host/` | one running session: its agent, its log, and every client that watches it |
-| `crates/server/` | what a machine serves over Adroit Link: its sessions, reached through their session hosts |
-| `crates/adroit-next/` | the `adroit-next` program: the server, and the session hosts it runs |
+| `crates/term/` | the terminal host: the felis daemon that keeps a machine's terminals, and attaching to one |
+| `crates/server/` | what a machine serves over Adroit Link: its sessions, reached through their session hosts, and its terminals, kept in its terminal host |
+| `crates/adroit-next/` | the `adroit-next` program: the server, and the session hosts and the terminal host it runs |
 | `crates/link/` | Adroit Link: keys, transports, the Noise handshake, multiplexed streams, admission, pairing and local registration |
 | `crates/link/tests/vectors/` | the link's wire format's fixed vectors |
 | `crates/link-web/` | Adroit Link for the browser, built to WebAssembly (`just wasm`) |
@@ -93,6 +96,7 @@ Scoped Commits:
 | --- | --- |
 | `protocol` | `crates/protocol/` |
 | `session-host` | `crates/session-host/` |
+| `term` | `crates/term/` |
 | `server` | `crates/server/` |
 | `app` | `crates/adroit-next/` |
 | `link` | `crates/link/`, `crates/link-web/`, `packages/link/` |

@@ -1,0 +1,394 @@
+//! Terminals as the adroit-next program keeps them: in a terminal host the
+//! server starts, reached by a client of this user through the server.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
+use std::time::Duration;
+
+use adroit_link::{Identity, byte_stream, connect, local};
+use adroit_protocol::terminals::{Terminal, TerminalsReply, TerminalsRequest};
+use felis_client_core::ShadowScreen;
+use felis_client_core::grid::row_text_trim;
+use felis_protocol::MessageKind;
+use felis_protocol::codec::{self, WireCodec};
+use felis_protocol::frame::{self, Frame};
+use felis_protocol::messages::{GridMsg, InputMsg, SessionToClientMsg, SessionToDaemonMsg};
+use tokio::net::UnixStream;
+
+/// A server killed when the test ends, however it ends.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The state folder of a test, whose terminal host, which outlives every
+/// server, is stopped with its terminals when the test ends.
+struct State {
+    dir: tempfile::TempDir,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+
+    fn serve(&self) -> Server {
+        Server(
+            Command::new(env!("CARGO_BIN_EXE_adroit-next"))
+                .args(["serve", "--no-listen", "--no-listen-web", "--state"])
+                .arg(self.path())
+                .arg("--settings")
+                .arg(self.dir.path().join("settings.toml"))
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    /// Runs `adroit-next terminal <verb>` on this state folder, with `rest`.
+    fn terminal(&self, verb: &str, rest: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_adroit-next"))
+            .args(["terminal", verb, "--state"])
+            .arg(self.path())
+            .args(rest)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let host = adroit_term::Host::new(self.path().join("terminals").join("host.sock"));
+        // Dropped inside the test's runtime, which cannot be blocked on.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                if host.answers().await {
+                    let _ = host.stop().await;
+                }
+            });
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+async fn link(state: &Path) -> adroit_link::Connection {
+    let socket = state.join(local::SOCKET_FILE);
+    for _ in 0..250 {
+        if let Ok(stream) = UnixStream::connect(&socket).await
+            && let Ok(server) = local::server_in(state)
+        {
+            let (read, write) = byte_stream(stream);
+            return connect(read, write, &Identity::generate(), server)
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the server never listened");
+}
+
+async fn next(stream: &mut adroit_link::Stream) -> Vec<u8> {
+    tokio::time::timeout(Duration::from_secs(10), stream.recv())
+        .await
+        .expect("an answer in time")
+        .unwrap()
+        .expect("the stream stays open")
+}
+
+async fn ask(connection: &adroit_link::Connection, request: TerminalsRequest) -> TerminalsReply {
+    let mut stream = connection.open("terminals").unwrap();
+    stream
+        .send(serde_json::to_vec(&request).unwrap())
+        .await
+        .unwrap();
+    serde_json::from_slice(&next(&mut stream).await).unwrap()
+}
+
+async fn start(connection: &adroit_link::Connection, cwd: &Path, script: &str) -> Terminal {
+    let reply = ask(
+        connection,
+        TerminalsRequest::Start {
+            cwd: cwd.display().to_string(),
+            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cols: 80,
+            rows: 24,
+        },
+    )
+    .await;
+    let TerminalsReply::Started { terminal } = reply else {
+        panic!("expected started, got {reply:?}");
+    };
+    terminal
+}
+
+async fn list(connection: &adroit_link::Connection) -> Vec<Terminal> {
+    let reply = ask(connection, TerminalsRequest::List).await;
+    let TerminalsReply::Terminals { terminals } = reply else {
+        panic!("expected the list, got {reply:?}");
+    };
+    terminals
+}
+
+fn framed<M: WireCodec>(msg: &M) -> Vec<u8> {
+    Frame {
+        kind: M::KIND.as_u16(),
+        body: &codec::encode(msg),
+    }
+    .encode()
+    .unwrap()
+}
+
+/// Reads a `terminal/<id>` stream as a window would, with felis's own client
+/// code, until its screen shows `text`.
+async fn shows(stream: &mut adroit_link::Stream, text: &str) {
+    let mut shadow: Option<ShadowScreen> = None;
+    let screen_text = |shadow: &Option<ShadowScreen>| {
+        let Some(shadow) = shadow else {
+            return String::new();
+        };
+        let screen = shadow.screen();
+        (0..screen.rows())
+            .map(|row| {
+                row_text_trim(
+                    screen.row_content(row).unwrap_or_default(),
+                    screen.cluster_table(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let reading = async {
+        while !screen_text(&shadow).contains(text) {
+            let message = next(stream).await;
+            let (frame, used) = frame::decode(&message).unwrap();
+            assert_eq!(used, message.len(), "one frame a message");
+            match MessageKind::from_u16(frame.kind) {
+                Some(MessageKind::Session) => {
+                    if let SessionToClientMsg::Attached { info } =
+                        codec::decode(frame.body).unwrap()
+                    {
+                        shadow = Some(ShadowScreen::new(info.dims.rows, info.dims.cols));
+                    }
+                }
+                Some(MessageKind::Grid) => {
+                    let msg: GridMsg = codec::decode(frame.body).unwrap();
+                    shadow
+                        .as_mut()
+                        .expect("the size before the screen")
+                        .apply(&msg)
+                        .unwrap();
+                }
+                _ => {}
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), reading)
+        .await
+        .is_err()
+    {
+        panic!("the screen never showed {text:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_starts_a_terminal_types_into_it_and_reads_its_screen() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    let terminal = start(
+        &connection,
+        state.dir.path(),
+        "read line; echo \"got:$line\"; sleep 60",
+    )
+    .await;
+
+    let mut stream = connection
+        .open(format!("terminal/{}", terminal.id))
+        .unwrap();
+    stream
+        .send(framed(&InputMsg::KeyBytes(b"abc\r".to_vec())))
+        .await
+        .unwrap();
+
+    shows(&mut stream, "got:abc").await;
+}
+
+#[tokio::test]
+async fn a_started_terminal_is_listed_until_it_is_stopped() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    assert_eq!(list(&connection).await, vec![]);
+    let terminal = start(&connection, state.dir.path(), "sleep 60").await;
+
+    let listed = list(&connection).await;
+    assert_eq!(
+        listed.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        [&terminal.id]
+    );
+    assert!(listed[0].running);
+
+    let reply = ask(
+        &connection,
+        TerminalsRequest::Stop {
+            id: terminal.id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(reply, TerminalsReply::Stopped { id: terminal.id });
+    let mut gone = false;
+    for _ in 0..250 {
+        if list(&connection).await.is_empty() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(gone);
+}
+
+#[tokio::test]
+async fn a_terminal_outlives_the_server_that_started_it_and_shows_the_same_screen_after() {
+    let state = State::new();
+    let server = state.serve();
+    let connection = link(&state.path()).await;
+    let terminal = start(&connection, state.dir.path(), "printf still-here; sleep 60").await;
+    drop(connection);
+    drop(server);
+
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+
+    assert_eq!(
+        list(&connection)
+            .await
+            .iter()
+            .map(|t| &t.id)
+            .collect::<Vec<_>>(),
+        [&terminal.id]
+    );
+    let mut stream = connection
+        .open(format!("terminal/{}", terminal.id))
+        .unwrap();
+    shows(&mut stream, "still-here").await;
+}
+
+#[tokio::test]
+async fn a_watching_client_is_sent_the_terminals_then_each_change_to_them() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    let mut watch = connection.open("terminals").unwrap();
+    watch
+        .send(serde_json::to_vec(&TerminalsRequest::Watch).unwrap())
+        .await
+        .unwrap();
+    let first: TerminalsReply = serde_json::from_slice(&next(&mut watch).await).unwrap();
+    assert_eq!(first, TerminalsReply::Terminals { terminals: vec![] });
+
+    let terminal = start(&connection, state.dir.path(), "sleep 60").await;
+
+    let TerminalsReply::Terminals { terminals } =
+        serde_json::from_slice(&next(&mut watch).await).unwrap()
+    else {
+        panic!("expected the list");
+    };
+    assert_eq!(
+        terminals.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        [&terminal.id]
+    );
+}
+
+#[tokio::test]
+async fn a_message_on_a_terminal_stream_that_is_not_input_resets_it_and_the_terminal_runs_on() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    let terminal = start(&connection, state.dir.path(), "sleep 60").await;
+    let mut stream = connection
+        .open(format!("terminal/{}", terminal.id))
+        .unwrap();
+
+    stream
+        .send(framed(&SessionToDaemonMsg::Detach))
+        .await
+        .unwrap();
+
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match stream.recv().await {
+                Ok(Some(_)) => continue,
+                ended => return ended,
+            }
+        }
+    })
+    .await
+    .expect("the stream ends");
+    assert!(ended.is_err(), "reset, not finished: {ended:?}");
+    assert!(list(&connection).await[0].running);
+}
+
+#[tokio::test]
+async fn a_stream_for_a_terminal_that_does_not_run_is_reset() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+
+    for name in [
+        "terminal/not-an-id",
+        "terminal/0123456789abcdef0123456789abcdef",
+    ] {
+        let mut stream = connection.open(name).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+            .await
+            .expect("the stream ends");
+        assert!(ended.is_err(), "{name}: {ended:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_terminal_commands_start_list_and_stop_a_terminal() {
+    let state = State::new();
+    let _server = state.serve();
+    link(&state.path()).await;
+    let cwd = state.dir.path().display().to_string();
+
+    let started = state.terminal(
+        "start",
+        &[
+            "--cwd", &cwd, "--cols", "100", "--rows", "30", "--", "/bin/sh", "-c", "sleep 60",
+        ],
+    );
+    assert!(started.status.success(), "{started:?}");
+    let id = String::from_utf8(started.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(id.len(), 32, "{id}");
+
+    let listed = state.terminal("list", &[]);
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        listed.starts_with(&format!("{id}  running  100x30  ")),
+        "{listed}"
+    );
+
+    let stopped = state.terminal("stop", &[&id]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let refused = state.terminal("stop", &["0123456789abcdef0123456789abcdef"]);
+    assert!(!refused.status.success());
+}

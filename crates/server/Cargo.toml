@@ -1,6 +1,6 @@
 [package]
 name = "adroit-server"
-description = "What a machine serves over Adroit Link: its sessions, reached through their session hosts"
+description = "What a machine serves over Adroit Link: its sessions, reached through their session hosts, and its terminals, kept in its terminal host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 adroit-protocol.workspace = true
+adroit-term.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid = { version = "1.29.3", features = ["v7"] }
