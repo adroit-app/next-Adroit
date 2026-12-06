@@ -3,7 +3,8 @@
 //!
 //! The file is only appended to, so a crash can tear no more than its last
 //! line, which opening drops. When the file grows past its cap, the oldest
-//! entries are dropped by rewriting it; numbers are never reused, so a client
+//! entries are dropped by rewriting it, down to three quarters of the cap so
+//! that the appends after it do not each rewrite it again; numbers are never reused, so a client
 //! asking for a dropped number learns where the log now begins.
 
 use std::fs::{self, File, OpenOptions};
@@ -132,13 +133,15 @@ impl Log {
         }
     }
 
-    /// Drops the oldest entries until the log is within its cap. What is held
+    /// Drops the oldest entries until the log is within three quarters of its
+    /// cap. What is held
     /// in memory changes only once the file has: until then `bytes` must stay
     /// the file's length, since a failed append cuts the file back to it.
     fn trim(&mut self) -> io::Result<()> {
         let mut drop = 0;
         let mut bytes = self.bytes;
-        while bytes > self.cap && drop + 1 < self.entries.len() {
+        let target = self.cap / 4 * 3;
+        while bytes > target && drop + 1 < self.entries.len() {
             bytes -= self.entries[drop].1;
             drop += 1;
         }
@@ -343,17 +346,29 @@ mod tests {
     #[test]
     fn a_truncated_log_keeps_its_beginning_and_numbering_when_opened_again() {
         let dir = tempfile::tempdir().unwrap();
-        let mut log = open(dir.path(), small_line() * 2);
+        let mut log = open(dir.path(), small_line() * 3);
         for n in 1..=4 {
             log.append(n, json!(n)).unwrap();
         }
         drop(log);
 
-        let mut log = open(dir.path(), small_line() * 2);
+        let mut log = open(dir.path(), small_line() * 3);
         let next = log.append(5, json!(5)).unwrap();
 
         assert_eq!(next.seq, 5);
-        assert_eq!(log.since(1).truncated, Some(4));
+        assert_eq!(log.since(1).truncated, Some(3));
+    }
+
+    #[test]
+    fn a_log_past_its_cap_drops_down_to_three_quarters_of_it_so_it_is_not_rewritten_on_every_append()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = open(dir.path(), small_line() * 4);
+        for n in 1..=5 {
+            log.append(n, json!(n)).unwrap();
+        }
+
+        assert_eq!(seqs(&log.since(1)), vec![3, 4, 5]);
     }
 
     #[test]

@@ -202,3 +202,72 @@ async fn a_client_that_stops_the_session_ends_the_host_for_every_client() {
         .unwrap();
     assert_eq!(line, None);
 }
+
+#[tokio::test]
+async fn a_client_that_ends_its_side_after_asking_is_still_answered_then_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(config(dir.path())));
+    let mut client = Client::connect(&dir.path().join("session.sock")).await;
+
+    client.send(SessionRequest::Status).await;
+    client.write.shutdown().await.unwrap();
+
+    assert!(matches!(client.next().await, SessionReply::Status { .. }));
+    let end = tokio::time::timeout(Duration::from_secs(5), client.lines.next_line())
+        .await
+        .expect("the host lets the client go");
+    assert!(matches!(end, Ok(None)));
+}
+
+#[tokio::test]
+async fn a_client_that_falls_too_far_behind_is_let_go_while_the_session_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(Config {
+        cap: 1024,
+        ..config(dir.path())
+    }));
+    let socket = dir.path().join("session.sock");
+    let mut slow = Client::connect(&socket).await;
+    slow.subscribe().await;
+    let mut other = Client::connect(&socket).await;
+
+    // Far more than the socket holds and the host queues for one client.
+    let note = json!({"jsonrpc": "2.0", "method": "note", "params": {"pad": "x".repeat(200)}});
+    for _ in 0..2000 {
+        other.send(SessionRequest::Acp { acp: note.clone() }).await;
+    }
+    other.send(SessionRequest::Status).await;
+    assert!(matches!(other.next().await, SessionReply::Status { .. }));
+
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(Some(_)) = slow.lines.next_line().await {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the slow client was never let go");
+}
+
+#[tokio::test]
+async fn a_client_is_replayed_an_entry_larger_than_the_log_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(Config {
+        cap: 64,
+        ..config(dir.path())
+    }));
+    let socket = dir.path().join("session.sock");
+    let mut writer = Client::connect(&socket).await;
+    let note = json!({"jsonrpc": "2.0", "method": "note", "params": {"pad": "x".repeat(1000)}});
+    writer.send(SessionRequest::Acp { acp: note.clone() }).await;
+    writer.send(SessionRequest::Status).await;
+    assert!(matches!(writer.next().await, SessionReply::Status { .. }));
+
+    let mut reader = Client::connect(&socket).await;
+    // Asked together, so the second is handled before any of the replay is
+    // written.
+    reader.send(SessionRequest::Subscribe { from: 1 }).await;
+    reader.send(SessionRequest::Status).await;
+
+    assert!(matches!(reader.next().await, SessionReply::Hello { .. }));
+    assert_eq!(reader.entry().await, note);
+    assert!(matches!(reader.next().await, SessionReply::CaughtUp { .. }));
+    assert!(matches!(reader.next().await, SessionReply::Status { .. }));
+}

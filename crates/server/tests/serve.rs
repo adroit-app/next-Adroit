@@ -254,3 +254,22 @@ async fn a_watching_client_is_sent_the_list_then_each_change_to_it() {
     let after = next_list(&mut watch).await;
     assert!(!after[0].running);
 }
+
+#[tokio::test]
+async fn a_second_server_on_the_same_state_is_refused_and_leaves_the_first_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    tokio::spawn(serve(config(&state)));
+    let _first = link(&state).await;
+
+    let second = tokio::time::timeout(Duration::from_secs(5), serve(config(&state)))
+        .await
+        .expect("the second server gives up at once");
+
+    assert!(second.is_err());
+    let connection = link(&state).await;
+    assert!(matches!(
+        ask(&connection, SessionsRequest::List).await,
+        SessionsReply::Sessions { .. }
+    ));
+}

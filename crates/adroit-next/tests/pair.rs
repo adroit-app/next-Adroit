@@ -112,3 +112,40 @@ async fn the_user_pairs_a_device_by_typing_the_code_it_shows() {
     let (read, write) = byte_stream(TcpStream::connect(&listen).await.unwrap());
     assert!(connect(read, write, &device, server).await.is_err());
 }
+
+#[tokio::test]
+async fn pairing_ends_with_an_error_once_its_time_is_up_with_no_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let state_arg = state.to_str().unwrap();
+    let _server = Running(
+        command(&[
+            "serve",
+            "--state",
+            state_arg,
+            "--no-listen",
+            "--no-listen-web",
+        ])
+        .spawn()
+        .unwrap(),
+    );
+    wait_for(&state.join(local::SOCKET_FILE)).await;
+    let mut operator = Running(
+        command(&["pair", "--state", state_arg, "--minutes", "0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut status = None;
+    for _ in 0..250 {
+        status = operator.0.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(!status.expect("pair ends").success());
+}

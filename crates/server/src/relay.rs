@@ -22,7 +22,8 @@ pub fn socket_for(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Carries `stream` to the session host listening on `socket` and back,
-/// until either side ends. A session with no host listening resets the stream.
+/// until the host ends it or the client resets it. A client that ends its
+/// side is still sent what the host answers. A session with no host listening resets the stream.
 pub async fn relay(stream: Stream, socket: &Path) -> io::Result<()> {
     let host = match UnixStream::connect(socket).await {
         Ok(host) => host,
@@ -40,7 +41,7 @@ pub async fn relay(stream: Stream, socket: &Path) -> io::Result<()> {
             // a second request the client never framed.
             if message.contains(&b'\n') {
                 to_client.reset("a message holds a newline");
-                return Ok(());
+                return Err(io::Error::other("a message holds a newline"));
             }
             message.push(b'\n');
             to_host.write_all(&message).await?;
@@ -55,8 +56,12 @@ pub async fn relay(stream: Stream, socket: &Path) -> io::Result<()> {
         to_client.finish();
         Ok::<_, io::Error>(())
     };
+    tokio::pin!(up, down);
     tokio::select! {
-        result = up => result,
-        result = down => result,
+        result = &mut up => {
+            result?;
+            down.await
+        }
+        result = &mut down => result,
     }
 }

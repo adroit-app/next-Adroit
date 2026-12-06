@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
@@ -40,10 +42,7 @@ pub struct Config {
 }
 
 enum Event {
-    Connected(
-        mpsc::UnboundedSender<SessionReply>,
-        oneshot::Sender<ClientId>,
-    ),
+    Connected(Outbox, oneshot::Sender<ClientId>),
     Request(ClientId, SessionRequest),
     Gone(ClientId),
     Agent(Value),
@@ -81,9 +80,12 @@ pub async fn run(config: Config) -> io::Result<()> {
 
     let (events, mut inbox) = mpsc::unbounded_channel();
     tokio::spawn(read_agent(agent_out, events.clone()));
-    tokio::spawn(accept(listener, events));
+    // Room for a replay of the whole log and what follows it; a client
+    // further behind than that is let go, to catch up from the log.
+    let limit = config.cap.saturating_mul(2);
+    tokio::spawn(accept(listener, events, limit));
 
-    let mut clients: HashMap<ClientId, mpsc::UnboundedSender<SessionReply>> = HashMap::new();
+    let mut clients: HashMap<ClientId, Outbox> = HashMap::new();
     while let Some(event) = inbox.recv().await {
         let out = match event {
             Event::Connected(sender, id) => {
@@ -101,15 +103,32 @@ pub async fn run(config: Config) -> io::Result<()> {
             Event::Agent(acp) => hub.from_agent(acp, now())?,
             Event::AgentEnded => return Ok(()),
         };
+        // Whether a client is too far behind is judged once per event, before
+        // anything of it is queued, so what one event sends (a whole replay,
+        // say) reaches a client that keeps up, however large it is.
+        let mut sent: HashMap<ClientId, u64> = HashMap::new();
         for out in out {
             match out {
                 Out::Client(client, reply) => {
-                    if let Some(sender) = clients.get(&client) {
-                        let _ = sender.send(reply);
+                    if !sent.contains_key(&client)
+                        && clients.get(&client).is_some_and(Outbox::behind)
+                    {
+                        // Dropping its outbox cuts the client off.
+                        clients.remove(&client);
                     }
+                    let (Some(outbox), Ok(line)) = (clients.get(&client), line_of(&reply)) else {
+                        continue;
+                    };
+                    *sent.entry(client).or_default() += line.len() as u64;
+                    outbox.push(line);
                 }
                 Out::Agent(acp) => write_line(&mut agent_in, &acp).await?,
                 Out::End => return Ok(()),
+            }
+        }
+        for (client, bytes) in sent {
+            if let Some(outbox) = clients.get_mut(&client) {
+                outbox.sent_at_once(bytes);
             }
         }
     }
@@ -128,42 +147,111 @@ async fn read_agent(out: ChildStdout, events: mpsc::UnboundedSender<Event>) {
     let _ = events.send(Event::AgentEnded);
 }
 
-async fn accept(listener: UnixListener, events: mpsc::UnboundedSender<Event>) {
+async fn accept(listener: UnixListener, events: mpsc::UnboundedSender<Event>, limit: u64) {
     while let Ok((stream, _)) = listener.accept().await {
-        tokio::spawn(serve(stream, events.clone()));
+        tokio::spawn(serve(stream, events.clone(), limit));
     }
 }
 
-async fn serve(stream: UnixStream, events: mpsc::UnboundedSender<Event>) {
+/// The replies on their way to one client. Dropping it closes the queue and
+/// cuts the client off.
+struct Outbox {
+    sender: mpsc::UnboundedSender<Vec<u8>>,
+    queued: Arc<AtomicU64>,
+    /// How many bytes may wait before the client counts as behind: the
+    /// outbox's limit over the most it was ever sent at once, so a client
+    /// is not cut while it is still taking a replay larger than the limit.
+    allowance: u64,
+    limit: u64,
+    /// Never sent: its being dropped is what tells the connection to end.
+    _cut: oneshot::Sender<()>,
+}
+
+impl Outbox {
+    /// Whether more than its allowance still waits to be written.
+    fn behind(&self) -> bool {
+        self.queued.load(Ordering::Acquire) > self.allowance
+    }
+
+    /// Records that one event sent the client `bytes`.
+    fn sent_at_once(&mut self, bytes: u64) {
+        self.allowance = self.allowance.max(self.limit.saturating_add(bytes));
+    }
+
+    fn push(&self, line: Vec<u8>) {
+        self.queued.fetch_add(line.len() as u64, Ordering::AcqRel);
+        let _ = self.sender.send(line);
+    }
+}
+
+fn line_of(reply: &SessionReply) -> serde_json::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(reply)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+async fn serve(stream: UnixStream, events: mpsc::UnboundedSender<Event>, limit: u64) {
     let (read, mut write) = stream.into_split();
-    let (sender, mut replies) = mpsc::unbounded_channel();
+    let (sender, mut replies) = mpsc::unbounded_channel::<Vec<u8>>();
+    let queued = Arc::new(AtomicU64::new(0));
+    let (cut, cut_off) = oneshot::channel();
+    let outbox = Outbox {
+        sender,
+        queued: queued.clone(),
+        allowance: limit,
+        limit,
+        _cut: cut,
+    };
     let (id, client) = oneshot::channel();
-    if events.send(Event::Connected(sender, id)).is_err() {
+    if events.send(Event::Connected(outbox, id)).is_err() {
         return;
     }
     let Ok(client) = client.await else {
         return;
     };
-    let writer = tokio::spawn(async move {
-        while let Some(reply) = replies.recv().await {
-            if write_line(&mut write, &reply).await.is_err() {
+    let mut writer = tokio::spawn(async move {
+        while let Some(line) = replies.recv().await {
+            if write.write_all(&line).await.is_err() || write.flush().await.is_err() {
                 break;
             }
+            queued.fetch_sub(line.len() as u64, Ordering::AcqRel);
         }
     });
     let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        // A line that is not a request ends the connection rather than
-        // being guessed at.
-        let Ok(request) = serde_json::from_str(&line) else {
-            break;
-        };
-        if events.send(Event::Request(client, request)).is_err() {
-            break;
+    let read = async {
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    // A line that is not a request ends the connection rather
+                    // than being guessed at.
+                    let Ok(request) = serde_json::from_str(&line) else {
+                        break false;
+                    };
+                    if events.send(Event::Request(client, request)).is_err() {
+                        break false;
+                    }
+                }
+                Ok(None) => break true,
+                Err(_) => break false,
+            }
         }
-    }
+    };
+    let ended = tokio::select! {
+        ended = read => ended,
+        // The client fell too far behind, or the host is ending.
+        _ = cut_off => false,
+    };
     let _ = events.send(Event::Gone(client));
-    writer.abort();
+    if ended {
+        // A client that ended its side is sent the answers to what it asked:
+        // they were queued before it was gone, and the queue closes after them.
+        // One that does not read them is not waited on for long.
+        if tokio::time::timeout(DRAIN, &mut writer).await.is_err() {
+            writer.abort();
+        }
+    } else {
+        writer.abort();
+    }
 }
 
 async fn write_line(
@@ -175,6 +263,9 @@ async fn write_line(
     to.write_all(&line).await?;
     to.flush().await
 }
+
+/// How long a client that ended its side is given to take its answers.
+const DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct Unlink(PathBuf);
 
@@ -188,4 +279,54 @@ fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outbox_is_behind_once_more_than_its_limit_waits_and_no_longer_once_written() {
+        let (sender, mut written) = mpsc::unbounded_channel();
+        let (cut, _cut_off) = oneshot::channel();
+        let queued = Arc::new(AtomicU64::new(0));
+        let outbox = Outbox {
+            sender,
+            queued: queued.clone(),
+            allowance: 10,
+            limit: 10,
+            _cut: cut,
+        };
+
+        outbox.push(vec![0; 6]);
+        outbox.push(vec![0; 4]);
+        assert!(!outbox.behind());
+        outbox.push(vec![0; 1]);
+        assert!(outbox.behind());
+
+        let line = written.try_recv().unwrap();
+        queued.fetch_sub(line.len() as u64, Ordering::AcqRel);
+        assert!(!outbox.behind());
+    }
+
+    #[test]
+    fn an_outbox_sent_more_than_its_limit_at_once_is_behind_only_past_that() {
+        let (sender, _written) = mpsc::unbounded_channel();
+        let (cut, _cut_off) = oneshot::channel();
+        let mut outbox = Outbox {
+            sender,
+            queued: Arc::new(AtomicU64::new(0)),
+            allowance: 10,
+            limit: 10,
+            _cut: cut,
+        };
+
+        outbox.push(vec![0; 30]);
+        outbox.sent_at_once(30);
+        assert!(!outbox.behind());
+        outbox.push(vec![0; 10]);
+        assert!(!outbox.behind());
+        outbox.push(vec![0; 1]);
+        assert!(outbox.behind());
+    }
 }

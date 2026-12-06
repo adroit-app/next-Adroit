@@ -45,16 +45,22 @@ async fn reply(stream: &mut adroit_link::Stream) -> SessionReply {
     serde_json::from_slice(&message).unwrap()
 }
 
-#[tokio::test]
-async fn a_linked_client_subscribes_and_prompts_a_session_through_the_relay() {
-    let dir = tempfile::tempdir().unwrap();
-    host(dir.path());
-    let peers = Arc::new(PeerFile::open(dir.path().join("peers.json")).unwrap());
+/// A client linked to a server that relays its one stream, `session/s1`,
+/// to the host in `dir`, and the relay's task.
+async fn linked(
+    dir: &Path,
+) -> (
+    adroit_link::Connection,
+    adroit_link::Stream,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+) {
+    host(dir);
+    let peers = Arc::new(PeerFile::open(dir.join("peers.json")).unwrap());
     let server = Server::new(Identity::generate(), peers);
     let known = server.identity().fingerprint();
     let (near, far) = tokio::io::duplex(1 << 16);
-    let sessions = dir.path().to_path_buf();
-    tokio::spawn(async move {
+    let sessions = dir.to_path_buf();
+    let relayed = tokio::spawn(async move {
         let (read, write) = byte_stream(far);
         let Ok(Accepted::Link(mut connection)) = server.accept(read, write, Origin::SameUser).await
         else {
@@ -69,13 +75,51 @@ async fn a_linked_client_subscribes_and_prompts_a_session_through_the_relay() {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        relay(stream, &socket).await.unwrap();
+        relay(stream, &socket).await
     });
     let (read, write) = byte_stream(near);
     let connection = connect(read, write, &Identity::generate(), known)
         .await
         .unwrap();
-    let mut stream = connection.open("session/s1").unwrap();
+    let stream = connection.open("session/s1").unwrap();
+    (connection, stream, relayed)
+}
+
+#[tokio::test]
+async fn a_client_that_ends_its_side_after_asking_is_still_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_connection, mut stream, _) = linked(dir.path()).await;
+
+    stream
+        .send(serde_json::to_vec(&SessionRequest::Status).unwrap())
+        .await
+        .unwrap();
+    stream.finish();
+
+    assert!(matches!(
+        reply(&mut stream).await,
+        SessionReply::Status { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_message_holding_a_newline_ends_the_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_connection, stream, relayed) = linked(dir.path()).await;
+
+    stream.send(b"{}\n{}".to_vec()).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), relayed)
+        .await
+        .expect("the relay ends")
+        .unwrap()
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn a_linked_client_subscribes_and_prompts_a_session_through_the_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_connection, mut stream, _) = linked(dir.path()).await;
 
     let send = |request: SessionRequest| serde_json::to_vec(&request).unwrap();
     stream

@@ -3,7 +3,7 @@
 
 use std::io::BufRead;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adroit_link::{Connection, Identity, byte_stream, connect, local};
 use adroit_protocol::pairing::{PairingReply, PairingRequest};
@@ -53,12 +53,16 @@ pub async fn pair(state: &Path, minutes: u64) -> Result<(), String> {
     )
     .await?;
     println!("Pairing is open for {minutes} minutes: ask to pair from the device.");
-    let result = approve_one(&connection).await;
+    // As long as the server keeps it open, which is no longer than it allows.
+    let open = Duration::from_secs(minutes * 60).min(adroit_server::pairing::LONGEST);
+    let result = approve_one(&connection, Instant::now() + open).await;
     let _ = ask(&connection, PairingRequest::Close).await;
     result
 }
 
-async fn approve_one(connection: &Connection) -> Result<(), String> {
+/// Asks for the code of each request until one pairs, or `closes` passes
+/// with no request left to ask about.
+async fn approve_one(connection: &Connection, closes: Instant) -> Result<(), String> {
     let mut asked = std::collections::BTreeSet::new();
     loop {
         let PairingReply::Waiting { requests } = ask(connection, PairingRequest::Waiting).await?
@@ -66,6 +70,9 @@ async fn approve_one(connection: &Connection) -> Result<(), String> {
             return Err("the server answered something other than the waiting requests".into());
         };
         let Some(request) = requests.into_iter().find(|r| !asked.contains(&r.id)) else {
+            if Instant::now() >= closes {
+                return Err("pairing closed with no device paired".into());
+            }
             tokio::time::sleep(Duration::from_millis(200)).await;
             continue;
         };

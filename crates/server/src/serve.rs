@@ -73,6 +73,9 @@ struct Shared {
 pub async fn serve(config: Config) -> io::Result<()> {
     let state = config.state;
     private_dir(&state)?;
+    // One server to a state folder: a second would take the first one's
+    // socket over and sweep away the program copies its sessions start from.
+    let _lock = lock(&state)?;
     private_dir(&sessions_in(&state))?;
     let identity = Identity::load_or_create(state.join("key")).map_err(io::Error::other)?;
     let peers = Arc::new(PeerFile::open(state.join("peers.json"))?);
@@ -265,6 +268,24 @@ async fn answer_once<Request: DeserializeOwned, Reply: Serialize>(
         let _ = stream.send(reply).await;
     }
     stream.finish();
+}
+
+/// Holds the state folder `state` for this server while the file returned
+/// is open; an error when another server holds it.
+fn lock(state: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("server.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::other(format!(
+            "another server already serves {}",
+            state.display()
+        ))),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// Makes `dir`, readable by this user alone: it holds the server's key and

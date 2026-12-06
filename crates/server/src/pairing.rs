@@ -6,7 +6,7 @@ use adroit_link::{Fingerprint, Pairing, PairingCode, PeerFile};
 use adroit_protocol::pairing::{PairingReply, PairingRequest, Peer, Waiting};
 
 /// The longest pairing stays open for one request.
-const LONGEST: Duration = Duration::from_secs(60 * 60);
+pub const LONGEST: Duration = Duration::from_secs(60 * 60);
 
 pub async fn answer(pairing: &Pairing, peers: &PeerFile, request: PairingRequest) -> PairingReply {
     let refused = |reason: String| PairingReply::Refused { reason };
