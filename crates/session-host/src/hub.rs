@@ -56,6 +56,22 @@ impl Hub {
         self.next
     }
 
+    /// Whether `acp` is a request that opens a session, or one for a session
+    /// other than the host's.
+    fn is_for_another_session(&self, acp: &Value) -> bool {
+        let Some(method) = acp["method"].as_str() else {
+            return false;
+        };
+        let opens = matches!(
+            method,
+            "session/new" | "session/load" | "session/resume" | "session/fork"
+        );
+        let other = acp["params"]["sessionId"]
+            .as_str()
+            .is_some_and(|id| id != self.session);
+        opens || other
+    }
+
     /// Forgets a client that has gone.
     pub fn disconnect(&mut self, client: ClientId) {
         self.subscribed.remove(&client);
@@ -89,6 +105,26 @@ impl Hub {
                     client,
                     SessionReply::Acp {
                         acp: json!({"jsonrpc": "2.0", "id": acp["id"], "result": self.initialized}),
+                    },
+                )])
+            }
+            // The host holds one session, the one it opened; another would
+            // share this log and be listed nowhere.
+            SessionRequest::Acp { acp } if self.is_for_another_session(&acp) => {
+                let Some(id) = acp.get("id") else {
+                    return Ok(Vec::new());
+                };
+                Ok(vec![Out::Client(
+                    client,
+                    SessionReply::Acp {
+                        acp: json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32600,
+                                "message": format!("this host holds the session {} alone", self.session),
+                            },
+                        }),
                     },
                 )])
             }
@@ -477,6 +513,42 @@ mod tests {
                     acp: json!({"jsonrpc": "2.0", "id": "w1", "result": {"protocolVersion": 2}}),
                 }
             )]
+        );
+    }
+
+    #[test]
+    fn a_client_asking_for_another_session_is_refused_and_nothing_reaches_the_agent() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let client = hub.connect();
+        let asked = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": "/"}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"sessionId": "s1"}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "s2"}}),
+        ];
+
+        for acp in asked {
+            let id = acp["id"].clone();
+            let out = hub
+                .from_client(client, SessionRequest::Acp { acp }, 0)
+                .unwrap();
+
+            let [Out::Client(to, SessionReply::Acp { acp })] = out.as_slice() else {
+                panic!("expected one answer to the client, got {out:?}");
+            };
+            assert_eq!(*to, client);
+            assert_eq!(acp["id"], id);
+            assert!(acp.get("error").is_some(), "{acp}");
+        }
+        assert_eq!(
+            hub.from_client(
+                client,
+                SessionRequest::Acp {
+                    acp: json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s2"}}),
+                },
+                0,
+            )
+            .unwrap(),
+            vec![]
         );
     }
 }
