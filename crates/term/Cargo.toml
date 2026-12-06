@@ -1,0 +1,18 @@
+[package]
+name = "adroit-term"
+description = "The terminal host: a felis daemon kept apart from the server, and the terminals it holds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+felis-client-core.workspace = true
+felis-daemon.workspace = true
+felis-protocol.workspace = true
+felis-transport.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
