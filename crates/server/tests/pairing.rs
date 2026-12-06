@@ -187,6 +187,46 @@ async fn a_device_the_user_approves_links_over_tcp_until_it_is_forgotten() {
 }
 
 #[tokio::test]
+async fn forgetting_a_device_cuts_the_link_it_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let address = start(&state).await;
+    let server = local::server_in(&state).unwrap();
+    let operator = operator(&state).await;
+    let device = Identity::generate();
+    let code = PairingCode::generate();
+    pairing(&operator, PairingRequest::Open { seconds: 60 }).await;
+    let paired = ask_to_pair(address, device.clone(), code.clone());
+    let id = waiting(&operator).await;
+    pairing(
+        &operator,
+        PairingRequest::Approve {
+            id,
+            code: code.to_string(),
+        },
+    )
+    .await;
+    paired.await.unwrap().unwrap();
+    let linked = link_over_tcp(address, &device, server).await.unwrap();
+
+    pairing(
+        &operator,
+        PairingRequest::Forget {
+            client: device.fingerprint().to_string(),
+        },
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(10), linked.closed())
+        .await
+        .expect("the forgotten device's link closes");
+    // The operator's own link stays.
+    let _: SessionsReply = ask(&operator, "sessions", SessionsRequest::List)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_device_cannot_open_the_pairing_stream() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");

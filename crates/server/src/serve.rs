@@ -19,12 +19,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adroit_link::{
-    Accepted, Connection, Identity, Origin, PeerFile, Server, Stream, WireRead, WireWrite,
-    byte_stream, local, web_socket,
+    Accepted, Connection, Identity, MAX_WIRE, Origin, PeerFile, Peers, Server, Stream, WireRead,
+    WireWrite, byte_stream, local, web_socket,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::{TcpListener, UnixListener};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::relay::{relay, socket_for};
 use crate::sessions::{Agent, Sessions};
@@ -80,6 +81,9 @@ struct Shared {
     peers: Arc<PeerFile>,
     sessions: Sessions,
     terminals: Terminals,
+    /// Told each time a device may have been forgotten, so the links it holds
+    /// are cut rather than kept until it goes.
+    forgotten: tokio::sync::watch::Sender<()>,
 }
 
 /// Serves until a listening socket fails.
@@ -112,6 +116,7 @@ pub async fn serve(config: Config) -> io::Result<()> {
             agents: config.agents,
         },
         terminals: Terminals::new(terminals_in(&state), config.terminal_host),
+        forgotten: tokio::sync::watch::Sender::new(()),
     });
     // Copies no running host uses and that will start no new one go; the
     // copy of an updated program's predecessor stays while a session it
@@ -168,8 +173,16 @@ pub async fn serve(config: Config) -> io::Result<()> {
                     return;
                 }
                 let replayed = crate::page::Replayed::new(head, stream);
-                let upgraded =
-                    tokio::time::timeout(UPGRADE, tokio_tungstenite::accept_async(replayed)).await;
+                // A message larger than the wire takes is refused as it
+                // arrives, rather than held whole before it is refused.
+                let config = WebSocketConfig::default()
+                    .max_message_size(Some(MAX_WIRE))
+                    .max_frame_size(Some(MAX_WIRE));
+                let upgraded = tokio::time::timeout(
+                    UPGRADE,
+                    tokio_tungstenite::accept_async_with_config(replayed, Some(config)),
+                )
+                .await;
                 if let Ok(Ok(socket)) = upgraded {
                     let (read, write) = web_socket(socket);
                     admit(shared, read, write, Origin::Elsewhere).await;
@@ -197,11 +210,27 @@ async fn admit<R: WireRead, W: WireWrite>(shared: Arc<Shared>, read: R, write: W
     }
 }
 
-/// Answers every stream the client opens on `connection`, until it closes.
+/// Answers every stream the client opens on `connection`, until it closes
+/// or its device is forgotten.
 async fn route(mut connection: Connection, shared: Arc<Shared>, origin: Origin) {
-    while let Some(stream) = connection.accept().await {
-        let shared = shared.clone();
-        tokio::spawn(async move { answer(stream, &shared, origin).await });
+    let mut forgotten = shared.forgotten.subscribe();
+    // A device forgotten since it was admitted is cut at once.
+    forgotten.mark_changed();
+    loop {
+        tokio::select! {
+            stream = connection.accept() => {
+                let Some(stream) = stream else { return };
+                let shared = shared.clone();
+                tokio::spawn(async move { answer(stream, &shared, origin).await });
+            }
+            Ok(()) = forgotten.changed() => {
+                // Dropping the connection closes the link and every stream
+                // on it.
+                if !shared.peers.knows(&connection.remote()) {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -212,7 +241,10 @@ async fn answer(stream: Stream, shared: &Shared, origin: Origin) {
         // Pairing admits devices, so only the machine's own user decides it.
         "pairing" if origin == Origin::SameUser => {
             answer_once(stream, async |request| {
-                crate::pairing::answer(shared.server.pairing(), &shared.peers, request).await
+                let reply =
+                    crate::pairing::answer(shared.server.pairing(), &shared.peers, request).await;
+                shared.forgotten.send_replace(());
+                reply
             })
             .await;
         }
