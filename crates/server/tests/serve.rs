@@ -276,3 +276,62 @@ async fn a_second_server_on_the_same_state_is_refused_and_leaves_the_first_servi
         SessionsReply::Sessions { .. }
     ));
 }
+
+#[tokio::test]
+async fn a_host_that_does_not_start_in_time_is_stopped_with_what_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let child = dir.path().join("child");
+    // A host that starts its agent and never listens.
+    let script = format!("sleep 300 & echo $! > {}; exec sleep 300", child.display());
+    let agents = [(
+        "claude".to_string(),
+        Agent {
+            command: vec!["claude-acp".into()],
+            acp_sdk: "5.6.1".into(),
+        },
+    )]
+    .into();
+    tokio::spawn(serve(Config {
+        host: vec!["sh".into(), "-c".into(), script, "host".into()],
+        agents,
+        ..config(&state)
+    }));
+    let connection = link(&state).await;
+    let mut stream = connection.open("sessions").unwrap();
+    stream
+        .send(
+            serde_json::to_vec(&SessionsRequest::Start {
+                cwd: dir.path().display().to_string(),
+                agent: "claude".into(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let reply = tokio::time::timeout(Duration::from_secs(30), stream.recv())
+        .await
+        .expect("an answer in time")
+        .unwrap()
+        .unwrap();
+
+    assert!(matches!(
+        serde_json::from_slice(&reply).unwrap(),
+        SessionsReply::Refused { .. }
+    ));
+    let pid = std::fs::read_to_string(&child).unwrap();
+    let mut alive = true;
+    for _ in 0..250 {
+        alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!alive, "the agent the host started was left running");
+}

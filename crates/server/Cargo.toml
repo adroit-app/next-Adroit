@@ -19,6 +19,7 @@ hex = "0.4.3"
 adroit-link = { workspace = true, features = ["native"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

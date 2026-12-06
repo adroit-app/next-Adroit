@@ -207,6 +207,12 @@ impl Sessions {
                 });
             }
             if tokio::time::Instant::now() >= deadline {
+                // The whole group, as killing the host alone leaves the agent
+                // it started running with no host to stop it.
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
+                }
                 let _ = child.kill().await;
                 return Err("the session host did not start in time".into());
             }
