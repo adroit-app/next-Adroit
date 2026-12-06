@@ -1,7 +1,9 @@
 #!/usr/bin/env perl
-# A stand-in ACP agent for the session host's tests. Each prompt is answered
-# with one update, one permission request, and, once that is answered, the
-# end of the turn.
+# A stand-in ACP agent for the session host's tests. It answers initialize
+# and opens one session, `fake-1`; each prompt is answered with one update,
+# one permission request, and, once that is answered, the end of the turn.
+# With `notify`, it tells an update while it opens the session; with
+# `refuse`, it refuses to open one.
 use strict;
 use warnings;
 use JSON::PP;
@@ -14,10 +16,21 @@ alarm 30;
 my $json = JSON::PP->new->canonical;
 my %waiting;    # permission id => prompt id it holds up
 my $asked = 0;
+my %mode = map { $_ => 1 } @ARGV;
 
 while (my $line = <STDIN>) {
     my $msg = $json->decode($line);
-    if (($msg->{method} // '') eq 'session/prompt') {
+    my $method = $msg->{method} // '';
+    if ($method eq 'initialize') {
+        print $json->encode({jsonrpc => '2.0', id => $msg->{id}, result => {protocolVersion => 2, agentInfo => {name => 'fake', version => '0'}, agentCapabilities => {}}}), "\n";
+    } elsif ($method eq 'session/new') {
+        if ($mode{refuse}) {
+            print $json->encode({jsonrpc => '2.0', id => $msg->{id}, error => {code => -32000, message => 'no session for you'}}), "\n";
+            next;
+        }
+        print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {sessionId => 'fake-1', update => 'commands'}}), "\n" if $mode{notify};
+        print $json->encode({jsonrpc => '2.0', id => $msg->{id}, result => {sessionId => 'fake-1', cwd => $msg->{params}{cwd}}}), "\n";
+    } elsif ($method eq 'session/prompt') {
         print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {text => "thinking", cwd => getcwd()}}), "\n";
         my $ask = 'p' . ++$asked;
         $waiting{$ask} = $msg->{id};

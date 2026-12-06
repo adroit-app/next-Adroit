@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
@@ -53,7 +53,6 @@ enum Event {
 /// stopped with it.
 pub async fn run(config: Config) -> io::Result<()> {
     let log = Log::open(config.log, config.cap)?;
-    let mut hub = Hub::new(log, config.acp);
 
     let Some((program, args)) = config.agent.split_first() else {
         return Err(io::Error::other("no agent program to run"));
@@ -69,7 +68,19 @@ pub async fn run(config: Config) -> io::Result<()> {
         .kill_on_drop(true)
         .spawn()?;
     let mut agent_in = agent.stdin.take().expect("piped");
-    let agent_out = agent.stdout.take().expect("piped");
+    let mut agent_out = BufReader::new(agent.stdout.take().expect("piped")).lines();
+
+    // The session is opened before any client is let in, so every client
+    // finds it open; a host whose agent opens none ends, saying why.
+    let cwd = match &config.cwd {
+        Some(cwd) => std::path::absolute(cwd)?,
+        None => std::env::current_dir()?,
+    };
+    let opened = crate::handshake::open(&mut agent_in, &mut agent_out, &cwd).await?;
+    let mut hub = Hub::new(log, config.acp, opened.session, opened.initialized);
+    for acp in opened.early {
+        hub.from_agent(acp, now())?;
+    }
 
     // A socket left behind by a host that is gone would refuse the bind.
     let _ = std::fs::remove_file(&config.socket);
@@ -135,8 +146,10 @@ pub async fn run(config: Config) -> io::Result<()> {
     Ok(())
 }
 
-async fn read_agent(out: ChildStdout, events: mpsc::UnboundedSender<Event>) {
-    let mut lines = BufReader::new(out).lines();
+async fn read_agent(
+    mut lines: Lines<BufReader<ChildStdout>>,
+    events: mpsc::UnboundedSender<Event>,
+) {
     while let Ok(Some(line)) = lines.next_line().await {
         // ACP's stdio transport is one JSON message per line; anything else
         // is not ACP, and the session has no use for it.

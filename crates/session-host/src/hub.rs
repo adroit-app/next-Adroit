@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::log::Log;
 use crate::router::{ClientId, Route, Router};
@@ -27,6 +27,10 @@ pub struct Hub {
     log: Log,
     router: Router,
     acp: AcpRevision,
+    /// The agent's id of the session the host opened.
+    session: String,
+    /// What the agent answered the host's `initialize` with.
+    initialized: Value,
     next: ClientId,
     /// The clients that have subscribed, and so receive each entry as it is
     /// logged.
@@ -34,11 +38,13 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(log: Log, acp: AcpRevision) -> Self {
+    pub fn new(log: Log, acp: AcpRevision, session: String, initialized: Value) -> Self {
         Self {
             log,
             router: Router::default(),
             acp,
+            session,
+            initialized,
             next: 0,
             subscribed: BTreeSet::new(),
         }
@@ -74,6 +80,18 @@ impl Hub {
                     last: self.log.last(),
                 },
             )]),
+            // The agent was initialized once, by the host; a client asking
+            // again is told what it answered then.
+            SessionRequest::Acp { acp }
+                if acp["method"] == "initialize" && acp.get("id").is_some() =>
+            {
+                Ok(vec![Out::Client(
+                    client,
+                    SessionReply::Acp {
+                        acp: json!({"jsonrpc": "2.0", "id": acp["id"], "result": self.initialized}),
+                    },
+                )])
+            }
             SessionRequest::Acp { acp } => match self.router.from_client(client, acp) {
                 Route::ToAgent { acp, log } => {
                     // Logged before it is sent, so nothing reaches the agent
@@ -122,6 +140,7 @@ impl Hub {
             client,
             SessionReply::Hello {
                 acp: self.acp.clone(),
+                session: self.session.clone(),
             },
         )];
         if let Some(first) = replay.truncated {
@@ -170,7 +189,10 @@ mod tests {
     fn hub(cap: u64) -> (Hub, TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let log = Log::open(dir.path().join("log"), cap).unwrap();
-        (Hub::new(log, revision()), dir)
+        (
+            Hub::new(log, revision(), "s1".into(), json!({"protocolVersion": 2})),
+            dir,
+        )
     }
 
     fn subscribe(hub: &mut Hub, from: u64) -> (ClientId, Vec<Out>) {
@@ -211,7 +233,13 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                Out::Client(client, SessionReply::Hello { acp: revision() }),
+                Out::Client(
+                    client,
+                    SessionReply::Hello {
+                        acp: revision(),
+                        session: "s1".into()
+                    }
+                ),
                 Out::Client(client, SessionReply::CaughtUp { last: 0 }),
             ]
         );
@@ -229,7 +257,13 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                Out::Client(client, SessionReply::Hello { acp: revision() }),
+                Out::Client(
+                    client,
+                    SessionReply::Hello {
+                        acp: revision(),
+                        session: "s1".into()
+                    }
+                ),
                 Out::Client(client, entry(2, update(2))),
                 Out::Client(client, entry(3, update(3))),
                 Out::Client(client, SessionReply::CaughtUp { last: 3 }),
@@ -399,14 +433,50 @@ mod tests {
     fn numbering_goes_on_across_a_new_hub_over_the_same_log() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log");
-        let mut first = Hub::new(Log::open(path.clone(), u64::MAX).unwrap(), revision());
+        let mut first = Hub::new(
+            Log::open(path.clone(), u64::MAX).unwrap(),
+            revision(),
+            "s1".into(),
+            json!({}),
+        );
         first.from_agent(update(1), 0).unwrap();
         drop(first);
 
-        let mut woken = Hub::new(Log::open(path, u64::MAX).unwrap(), revision());
+        let mut woken = Hub::new(
+            Log::open(path, u64::MAX).unwrap(),
+            revision(),
+            "s1".into(),
+            json!({}),
+        );
         let (client, _) = subscribe(&mut woken, 2);
         let out = woken.from_agent(update(2), 0).unwrap();
 
         assert_eq!(out, vec![Out::Client(client, entry(2, update(2)))]);
+    }
+
+    #[test]
+    fn a_client_s_initialize_is_answered_under_its_id_from_the_host_s_and_reaches_no_agent() {
+        let (mut hub, _dir) = hub(u64::MAX);
+        let client = hub.connect();
+
+        let out = hub
+            .from_client(
+                client,
+                SessionRequest::Acp {
+                    acp: json!({"jsonrpc": "2.0", "id": "w1", "method": "initialize", "params": {}}),
+                },
+                0,
+            )
+            .unwrap();
+
+        assert_eq!(
+            out,
+            vec![Out::Client(
+                client,
+                SessionReply::Acp {
+                    acp: json!({"jsonrpc": "2.0", "id": "w1", "result": {"protocolVersion": 2}}),
+                }
+            )]
+        );
     }
 }

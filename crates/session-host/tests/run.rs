@@ -271,3 +271,70 @@ async fn a_client_is_replayed_an_entry_larger_than_the_log_holds() {
     assert!(matches!(reader.next().await, SessionReply::CaughtUp { .. }));
     assert!(matches!(reader.next().await, SessionReply::Status { .. }));
 }
+
+/// `config` with the fake agent run in `mode` (see fake-agent.pl).
+fn config_in_mode(dir: &Path, mode: &str) -> Config {
+    let mut config = config(dir);
+    config.agent.push(mode.into());
+    config
+}
+
+#[tokio::test]
+async fn the_host_opens_the_agent_s_session_and_logs_what_the_agent_told_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(config_in_mode(dir.path(), "notify")));
+    let mut client = Client::connect(&dir.path().join("session.sock")).await;
+
+    client.send(SessionRequest::Subscribe { from: 1 }).await;
+
+    let SessionReply::Hello { session, .. } = client.next().await else {
+        panic!("expected hello");
+    };
+    assert_eq!(session, "fake-1");
+    assert_eq!(client.entry().await["params"]["update"], "commands");
+    assert_eq!(client.next().await, SessionReply::CaughtUp { last: 1 });
+}
+
+#[tokio::test]
+async fn a_client_s_initialize_is_answered_with_what_the_agent_answered_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::spawn(run(config(dir.path())));
+    let mut client = Client::connect(&dir.path().join("session.sock")).await;
+
+    client
+        .send(SessionRequest::Acp {
+            acp: json!({"jsonrpc": "2.0", "id": 7, "method": "initialize",
+                "params": {"protocolVersion": 2, "info": {"name": "window", "version": "0"}, "capabilities": {}}}),
+        })
+        .await;
+
+    let SessionReply::Acp { acp } = client.next().await else {
+        panic!("expected the answer");
+    };
+    assert_eq!(acp["id"], 7);
+    assert_eq!(acp["result"]["agentInfo"]["name"], "fake");
+    client.send(SessionRequest::Status).await;
+    assert_eq!(
+        client.next().await,
+        SessionReply::Status {
+            waiting: false,
+            last: 0
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_host_whose_agent_opens_no_session_ends_with_why_and_never_listens() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let ended = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(config_in_mode(dir.path(), "refuse")),
+    )
+    .await
+    .expect("the host ends");
+
+    let error = ended.unwrap_err().to_string();
+    assert!(error.contains("no session for you"), "{error}");
+    assert!(!dir.path().join("session.sock").exists());
+}

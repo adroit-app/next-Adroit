@@ -95,7 +95,7 @@ async fn a_client_reaches_a_session_host_through_the_server() {
         .unwrap()
         .unwrap();
 
-    let SessionReply::Hello { acp } = serde_json::from_slice(&message).unwrap() else {
+    let SessionReply::Hello { acp, .. } = serde_json::from_slice(&message).unwrap() else {
         panic!("expected hello");
     };
     assert_eq!((acp.protocol, acp.sdk.as_str()), (2, "test"));

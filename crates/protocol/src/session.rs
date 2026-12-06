@@ -52,9 +52,11 @@ pub enum SessionRequest {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SessionReply {
     /// The first reply to a subscription: the revision of ACP the entries
-    /// that follow are written in.
+    /// that follow are written in, and the agent's id of the session the host
+    /// opened, which ACP requests about it name.
     Hello {
         acp: AcpRevision,
+        session: String,
     },
     Entry(Entry),
     /// The log no longer holds entries before `first`: the client starts
@@ -144,15 +146,16 @@ mod tests {
     }
 
     #[test]
-    fn hello_names_the_protocol_and_the_sdk_release() {
+    fn hello_names_the_protocol_the_sdk_release_and_the_agent_s_session() {
         round_trip_reply(
             SessionReply::Hello {
                 acp: AcpRevision {
                     protocol: 2,
                     sdk: "5.6.1".into(),
                 },
+                session: "sess-1".into(),
             },
-            json!({"op": "hello", "acp": {"protocol": 2, "sdk": "5.6.1"}}),
+            json!({"op": "hello", "acp": {"protocol": 2, "sdk": "5.6.1"}, "session": "sess-1"}),
         );
     }
 
