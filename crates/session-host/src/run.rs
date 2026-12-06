@@ -16,9 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use adroit_protocol::session::{AcpRevision, SessionReply, SessionRequest};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::process::{ChildStdout, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::{Hub, Out};
@@ -47,6 +47,7 @@ enum Event {
     Gone(ClientId),
     Agent(Value),
     AgentEnded,
+    AgentUnwritable(io::Error),
 }
 
 /// Runs the session until its agent ends or a client stops it; the agent is
@@ -91,6 +92,19 @@ pub async fn run(config: Config) -> io::Result<()> {
 
     let (events, mut inbox) = mpsc::unbounded_channel();
     tokio::spawn(read_agent(agent_out, events.clone()));
+    // Written apart from the events, so an agent that stops reading holds up
+    // no client, nor a client's stop.
+    let (to_agent, backlog) = {
+        let (to_agent, queued) = mpsc::unbounded_channel();
+        let backlog = Arc::new(AtomicU64::new(0));
+        tokio::spawn(write_agent(
+            agent_in,
+            queued,
+            backlog.clone(),
+            events.clone(),
+        ));
+        (to_agent, backlog)
+    };
     // Room for a replay of the whole log and what follows it; a client
     // further behind than that is let go, to catch up from the log.
     let limit = config.cap.saturating_mul(2);
@@ -113,6 +127,7 @@ pub async fn run(config: Config) -> io::Result<()> {
             Event::Request(client, request) => hub.from_client(client, request, now())?,
             Event::Agent(acp) => hub.from_agent(acp, now())?,
             Event::AgentEnded => return Ok(()),
+            Event::AgentUnwritable(e) => return Err(e),
         };
         // Whether a client is too far behind is judged once per event, before
         // anything of it is queued, so what one event sends (a whole replay,
@@ -133,7 +148,17 @@ pub async fn run(config: Config) -> io::Result<()> {
                     *sent.entry(client).or_default() += line.len() as u64;
                     outbox.push(line);
                 }
-                Out::Agent(acp) => write_line(&mut agent_in, &acp).await?,
+                Out::Agent(acp) => {
+                    let mut line = serde_json::to_vec(&acp)?;
+                    line.push(b'\n');
+                    let len = line.len() as u64;
+                    // An agent this far behind its input has stopped taking
+                    // it; the session ends rather than hold the input.
+                    if backlog.fetch_add(len, Ordering::AcqRel) + len > AGENT_BACKLOG {
+                        return Err(io::Error::other("the agent takes no more input"));
+                    }
+                    let _ = to_agent.send(line);
+                }
                 Out::End => return Ok(()),
             }
         }
@@ -144,6 +169,29 @@ pub async fn run(config: Config) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// How many bytes may wait for the agent to read them.
+const AGENT_BACKLOG: u64 = 64 << 20;
+
+async fn write_agent(
+    mut agent_in: ChildStdin,
+    mut queued: mpsc::UnboundedReceiver<Vec<u8>>,
+    backlog: Arc<AtomicU64>,
+    events: mpsc::UnboundedSender<Event>,
+) {
+    while let Some(line) = queued.recv().await {
+        let written = agent_in.write_all(&line).await;
+        let written = match written {
+            Ok(()) => agent_in.flush().await,
+            Err(e) => Err(e),
+        };
+        backlog.fetch_sub(line.len() as u64, Ordering::AcqRel);
+        if let Err(e) = written {
+            let _ = events.send(Event::AgentUnwritable(e));
+            return;
+        }
+    }
 }
 
 async fn read_agent(
@@ -265,16 +313,6 @@ async fn serve(stream: UnixStream, events: mpsc::UnboundedSender<Event>, limit: 
     } else {
         writer.abort();
     }
-}
-
-async fn write_line(
-    to: &mut (impl AsyncWrite + Unpin),
-    message: &impl serde::Serialize,
-) -> io::Result<()> {
-    let mut line = serde_json::to_vec(message)?;
-    line.push(b'\n');
-    to.write_all(&line).await?;
-    to.flush().await
 }
 
 /// How long a client that ended its side is given to take its answers.

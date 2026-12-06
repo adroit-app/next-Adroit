@@ -3,7 +3,8 @@
 # and opens one session, `fake-1`; each prompt is answered with one update,
 # one permission request, and, once that is answered, the end of the turn.
 # With `notify`, it tells an update while it opens the session; with
-# `refuse`, it refuses to open one.
+# `refuse`, it refuses to open one. With `deaf`, it reads nothing more once
+# the session is open.
 use strict;
 use warnings;
 use JSON::PP;
@@ -30,6 +31,7 @@ while (my $line = <STDIN>) {
         }
         print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {sessionId => 'fake-1', update => 'commands'}}), "\n" if $mode{notify};
         print $json->encode({jsonrpc => '2.0', id => $msg->{id}, result => {sessionId => 'fake-1', cwd => $msg->{params}{cwd}}}), "\n";
+        sleep 30 if $mode{deaf};
     } elsif ($method eq 'session/prompt') {
         print $json->encode({jsonrpc => '2.0', method => 'session/update', params => {text => "thinking", cwd => getcwd()}}), "\n";
         my $ask = 'p' . ++$asked;

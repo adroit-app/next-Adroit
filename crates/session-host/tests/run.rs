@@ -338,3 +338,64 @@ async fn a_host_whose_agent_opens_no_session_ends_with_why_and_never_listens() {
     assert!(error.contains("no session for you"), "{error}");
     assert!(!dir.path().join("session.sock").exists());
 }
+
+#[tokio::test]
+async fn an_agent_that_stops_reading_holds_up_no_client_and_the_session_still_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    config.agent.push("deaf".into());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut prompter = Client::connect(&socket).await;
+    let mut other = Client::connect(&socket).await;
+
+    // Far more than the agent's input pipe holds.
+    let prompt = json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+        "params": {"sessionId": "fake-1", "prompt": [{"type": "text", "text": "x".repeat(1 << 20)}]}});
+    prompter.send(SessionRequest::Acp { acp: prompt }).await;
+    other.send(SessionRequest::Status).await;
+
+    assert!(matches!(other.next().await, SessionReply::Status { .. }));
+    other.send(SessionRequest::Stop).await;
+    tokio::time::timeout(Duration::from_secs(5), host)
+        .await
+        .expect("the session stops")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_no_more_input_ends_the_session_rather_than_have_it_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    config.agent.push("deaf".into());
+    let socket = config.socket.clone();
+    let host = tokio::spawn(run(config));
+    let mut prompter = Client::connect(&socket).await;
+    let prompt = json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+        "params": {"sessionId": "fake-1", "prompt": [{"type": "text", "text": "x".repeat(1 << 20)}]}});
+
+    let flood = async {
+        loop {
+            let mut line = serde_json::to_vec(&SessionRequest::Acp {
+                acp: prompt.clone(),
+            })
+            .unwrap();
+            line.push(b'\n');
+            if prompter.write.write_all(&line).await.is_err() {
+                return std::future::pending::<()>().await;
+            }
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::select! {
+            ended = host => ended,
+            () = flood => unreachable!(),
+        }
+    })
+    .await
+    .expect("the session ends")
+    .unwrap();
+
+    assert!(ended.is_err(), "{ended:?}");
+}
