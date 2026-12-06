@@ -101,8 +101,10 @@ impl Link {
 
     /// A promise that holds why the link closed, once it has.
     pub fn closed(&self) -> Promise {
-        let connection = self.connection.clone();
-        future_to_promise(async move { Ok(connection.closed().await.into()) })
+        // Not the connection: a promise left waiting would keep the link
+        // open after the page let it go.
+        let closing = self.connection.closing();
+        future_to_promise(async move { Ok(closing.await.into()) })
     }
 }
 

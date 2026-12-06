@@ -9,7 +9,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { connect, fingerprintOf, generateCode, generateSecret, initSync, pair } from "./index.ts";
+import {
+  connect,
+  fingerprintOf,
+  generateCode,
+  generateSecret,
+  initSync,
+  type Link,
+  pair,
+} from "./index.ts";
 
 const root = join(import.meta.dirname, "..", "..", "..");
 const program = join(root, "target", "debug", "adroit-next");
@@ -115,8 +123,8 @@ describe("a page linked to a machine", () => {
     await expect(connect(url, generateSecret(), server)).rejects.toThrow(/paired/);
   }, 30_000);
 
-  test("a stream the machine does not serve is reset", async () => {
-    // A key that paired is needed to link at all; pair one more.
+  /** A link from a key that has just paired, as a link needs one. */
+  async function pairedLink(): Promise<Link> {
     const secret = generateSecret();
     const code = generateCode();
     const operator = spawn(program, ["pair", "--state", state]);
@@ -126,10 +134,41 @@ describe("a page linked to a machine", () => {
     const paired = pair(url, secret, "browser", code);
     await lineMatching(said, (line) => line.includes("asks to pair"));
     operator.stdin.write(`${code}\n`);
-    const link = await connect(url, secret, await paired);
+    return await connect(url, secret, await paired);
+  }
+
+  test("a stream the machine does not serve is reset", async () => {
+    const link = await pairedLink();
 
     const stream = link.open("nonsense");
 
     await expect(stream.recv()).rejects.toThrow();
+  }, 30_000);
+
+  test("asks more times over one link than it may hold streams open at once", async () => {
+    const link = await pairedLink();
+
+    for (let i = 0; i < 100; i++) {
+      expect(await link.ask("sessions", { op: "list" })).toEqual({ op: "sessions", sessions: [] });
+    }
+  }, 30_000);
+
+  test("a stream closed while a receive waits fails the receive", async () => {
+    const link = await pairedLink();
+    const stream = link.open("sessions");
+    const received = stream.recv();
+
+    stream.close();
+
+    await expect(received).rejects.toThrow(/closed/);
+  }, 30_000);
+
+  test("a link closed while its end is awaited closes, and says so", async () => {
+    const link = await pairedLink();
+    const closed = link.closed();
+
+    link.close();
+
+    expect(await closed).toMatch(/closed/);
   }, 30_000);
 });

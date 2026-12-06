@@ -52,17 +52,32 @@ export class Link {
   }
 
   /**
+   * Closes the link and every stream on it. A link is not closed when the
+   * page merely lets it go, as the garbage collector never frees it.
+   */
+  close(): void {
+    this.#raw.free();
+  }
+
+  /**
    * Sends `request` as JSON on a new stream `name` and resolves with the one
    * answer, as the `sessions` and `pairing` streams take requests.
    */
   async ask<Reply>(name: string, request: unknown): Promise<Reply> {
     const stream = this.open(name);
-    await stream.sendJson(request);
-    const reply = await stream.recvJson<Reply>();
-    if (reply === undefined) {
-      throw new Error(`the ${name} stream ended with no answer`);
+    try {
+      await stream.sendJson(request);
+      // Ended at once: the machine holds a stream open until both sides end
+      // it, and only so many at a time.
+      stream.finish();
+      const reply = await stream.recvJson<Reply>();
+      if (reply === undefined) {
+        throw new Error(`the ${name} stream ended with no answer`);
+      }
+      return reply;
+    } finally {
+      stream.close();
     }
-    return reply;
   }
 }
 
@@ -99,5 +114,15 @@ export class Stream {
 
   reset(reason: string): void {
     this.#raw.reset(reason);
+  }
+
+  /**
+   * Gives the stream up: reset if either side has not ended it, so a send
+   * or a receive still waiting fails, and its memory freed, as the garbage
+   * collector never frees it.
+   */
+  close(): void {
+    this.#raw.reset("the stream was closed");
+    this.#raw.free();
   }
 }

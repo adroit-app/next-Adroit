@@ -489,6 +489,13 @@ impl Connection {
     pub async fn closed(&self) -> String {
         self.shared.closed().await
     }
+
+    /// Waits as [`Connection::closed`] does, but holds the link open no
+    /// longer than the connection itself does.
+    pub fn closing(&self) -> impl Future<Output = String> + 'static {
+        let shared = self.shared.clone();
+        async move { shared.closed().await }
+    }
 }
 
 impl Drop for Connection {
