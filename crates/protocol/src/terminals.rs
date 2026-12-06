@@ -1,0 +1,204 @@
+//! The `terminals` stream: the terminals a machine keeps, and starting and
+//! ending one.
+//!
+//! A client opens the stream for one request, and the server answers once
+//! and ends it; or for a watch, which it answers with the list and then again
+//! each time the list changes, until the client ends the stream.
+//!
+//! A terminal itself is reached on a `terminal/<id>` stream. Every message
+//! on it is one felis frame, as felis writes it on its own socket: the
+//! server sends the answer to its attach (the terminal's size) and then each
+//! frame of the screen; the client sends input frames, keys and sizes among
+//! them, and nothing else. Those frames are felis's and are not typed here.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TerminalsRequest {
+    /// Every terminal the machine keeps.
+    List,
+    /// The list, then the list again each time it changes, until the client
+    /// ends the stream.
+    Watch,
+    /// Starts a terminal running `command`, the user's shell when it is
+    /// empty, in `cwd`, an absolute path on the machine, `cols` by `rows`
+    /// cells.
+    Start {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        command: Vec<String>,
+        cols: u16,
+        rows: u16,
+    },
+    /// Ends a terminal, hanging up its program.
+    Stop { id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TerminalsReply {
+    Terminals {
+        terminals: Vec<Terminal>,
+    },
+    Started {
+        terminal: Terminal,
+    },
+    Stopped {
+        id: String,
+    },
+    /// The request was not carried out, and why, in words for the user.
+    Refused {
+        reason: String,
+    },
+}
+
+/// A terminal as the machine keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    /// What its `terminal/<id>` stream is named by.
+    pub id: String,
+    /// Where its program works, as it last told, or else where it started.
+    pub cwd: Option<String>,
+    /// The title its program set.
+    pub title: Option<String>,
+    /// Whether its program still runs; one that ended is let go shortly.
+    pub running: bool,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn round_trip_request(request: TerminalsRequest, wire: Value) {
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<TerminalsRequest>(wire).unwrap(),
+            request
+        );
+    }
+
+    fn round_trip_reply(reply: TerminalsReply, wire: Value) {
+        assert_eq!(serde_json::to_value(&reply).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<TerminalsReply>(wire).unwrap(),
+            reply
+        );
+    }
+
+    fn terminal() -> (Terminal, Value) {
+        (
+            Terminal {
+                id: "0123456789abcdef0123456789abcdef".into(),
+                cwd: Some("/src/adroit".into()),
+                title: Some("vim".into()),
+                running: true,
+                cols: 80,
+                rows: 24,
+            },
+            json!({
+                "id": "0123456789abcdef0123456789abcdef",
+                "cwd": "/src/adroit",
+                "title": "vim",
+                "running": true,
+                "cols": 80,
+                "rows": 24,
+            }),
+        )
+    }
+
+    #[test]
+    fn listing_and_watching_ask_for_nothing_more() {
+        round_trip_request(TerminalsRequest::List, json!({"op": "list"}));
+        round_trip_request(TerminalsRequest::Watch, json!({"op": "watch"}));
+    }
+
+    #[test]
+    fn starting_names_where_what_and_how_large() {
+        round_trip_request(
+            TerminalsRequest::Start {
+                cwd: "/src/adroit".into(),
+                command: vec!["vim".into(), "README.md".into()],
+                cols: 120,
+                rows: 40,
+            },
+            json!({"op": "start", "cwd": "/src/adroit", "command": ["vim", "README.md"], "cols": 120, "rows": 40}),
+        );
+    }
+
+    #[test]
+    fn starting_with_no_command_runs_the_user_s_shell_and_leaves_it_out() {
+        round_trip_request(
+            TerminalsRequest::Start {
+                cwd: "/src/adroit".into(),
+                command: vec![],
+                cols: 80,
+                rows: 24,
+            },
+            json!({"op": "start", "cwd": "/src/adroit", "cols": 80, "rows": 24}),
+        );
+    }
+
+    #[test]
+    fn stopping_names_the_terminal() {
+        round_trip_request(
+            TerminalsRequest::Stop { id: "t1".into() },
+            json!({"op": "stop", "id": "t1"}),
+        );
+    }
+
+    #[test]
+    fn the_list_carries_each_terminal() {
+        let (terminal, wire) = terminal();
+        round_trip_reply(
+            TerminalsReply::Terminals {
+                terminals: vec![terminal],
+            },
+            json!({"op": "terminals", "terminals": [wire]}),
+        );
+    }
+
+    #[test]
+    fn a_terminal_that_told_nothing_of_itself_has_no_cwd_or_title() {
+        let terminal = Terminal {
+            cwd: None,
+            title: None,
+            ..terminal().0
+        };
+        let wire = serde_json::to_value(&terminal).unwrap();
+
+        assert_eq!((&wire["cwd"], &wire["title"]), (&Value::Null, &Value::Null));
+        assert_eq!(serde_json::from_value::<Terminal>(wire).unwrap(), terminal);
+    }
+
+    #[test]
+    fn a_started_terminal_is_named_back() {
+        let (terminal, wire) = terminal();
+        round_trip_reply(
+            TerminalsReply::Started { terminal },
+            json!({"op": "started", "terminal": wire}),
+        );
+    }
+
+    #[test]
+    fn a_stopped_terminal_is_named_back() {
+        round_trip_reply(
+            TerminalsReply::Stopped { id: "t1".into() },
+            json!({"op": "stopped", "id": "t1"}),
+        );
+    }
+
+    #[test]
+    fn a_refusal_says_why() {
+        round_trip_reply(
+            TerminalsReply::Refused {
+                reason: "no terminal t1".into(),
+            },
+            json!({"op": "refused", "reason": "no terminal t1"}),
+        );
+    }
+}
