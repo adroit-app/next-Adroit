@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "adroit-link"
 version = "0.0.0"
-source = "git+https://github.com/adroit-app/adroit-link?rev=39dea24b96f4a1257de8727f7807e31bf7c223ba#39dea24b96f4a1257de8727f7807e31bf7c223ba"
+source = "git+https://github.com/adroit-app/adroit-link?rev=d53c8f48cd613f5066e488955510c53b9f337495#d53c8f48cd613f5066e488955510c53b9f337495"
 dependencies = [
  "futures-util",
  "getrandom 0.2.17",
