@@ -153,9 +153,11 @@ fn framed<M: WireCodec>(msg: &M) -> Vec<u8> {
 }
 
 /// Reads a `terminal/<id>` stream as a window would, with felis's own client
-/// code, until its screen shows `text`.
+/// code, until its screen shows `text`: the messages join into felis's byte
+/// stream, read a frame at a time.
 async fn shows(stream: &mut adroit_link::Stream, text: &str) {
     let mut shadow: Option<ShadowScreen> = None;
+    let mut bytes: Vec<u8> = Vec::new();
     let screen_text = |shadow: &Option<ShadowScreen>| {
         let Some(shadow) = shadow else {
             return String::new();
@@ -173,9 +175,16 @@ async fn shows(stream: &mut adroit_link::Stream, text: &str) {
     };
     let reading = async {
         while !screen_text(&shadow).contains(text) {
-            let message = next(stream).await;
-            let (frame, used) = frame::decode(&message).unwrap();
-            assert_eq!(used, message.len(), "one frame a message");
+            let (kind, body, used) = match frame::decode(&bytes) {
+                Ok((frame, used)) => (frame.kind, frame.body.to_vec(), used),
+                Err(frame::FrameError::Incomplete { .. }) => {
+                    bytes.extend(next(stream).await);
+                    continue;
+                }
+                Err(e) => panic!("not felis's stream: {e}"),
+            };
+            bytes.drain(..used);
+            let frame = Frame { kind, body: &body };
             match MessageKind::from_u16(frame.kind) {
                 Some(MessageKind::Session) => {
                     if let SessionToClientMsg::Attached { info } =
@@ -338,6 +347,102 @@ async fn a_message_on_a_terminal_stream_that_is_not_input_resets_it_and_the_term
     })
     .await
     .expect("the stream ends");
+    assert!(ended.is_err(), "reset, not finished: {ended:?}");
+    assert!(list(&connection).await[0].running);
+}
+
+#[tokio::test]
+async fn input_sent_in_many_messages_reaches_the_program_whole_and_in_order() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    let ready = state.dir.path().join("ready");
+    let out = state.dir.path().join("out");
+    let size = 512 << 10;
+    let terminal = start(
+        &connection,
+        state.dir.path(),
+        &format!(
+            "stty raw -echo; touch {}; head -c {size} > {}.part; mv {1}.part {1}; sleep 60",
+            ready.display(),
+            out.display()
+        ),
+    )
+    .await;
+    let stream = connection
+        .open(format!("terminal/{}", terminal.id))
+        .unwrap();
+    let (keys, mut screen) = stream.split();
+    // The screen is read as a window would, so its frames do not back up.
+    tokio::spawn(async move { while let Ok(Some(_)) = screen.recv().await {} });
+    eventually(|| ready.exists(), "the program never started").await;
+    let sent: Vec<u8> = (0..size).map(|i| b'a' + (i % 26) as u8).collect();
+
+    for piece in sent.chunks(4 << 10) {
+        keys.send(framed(&InputMsg::KeyBytes(piece.to_vec())))
+            .await
+            .unwrap();
+    }
+
+    eventually(|| out.exists(), "the program never had it all").await;
+    assert!(
+        std::fs::read(&out).unwrap() == sent,
+        "the input came changed"
+    );
+}
+
+async fn eventually(done: impl Fn() -> bool, failed: &str) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{failed}");
+}
+
+#[tokio::test]
+async fn a_window_sending_more_input_than_the_terminal_takes_is_reset_and_the_terminal_runs_on() {
+    let state = State::new();
+    let _server = state.serve();
+    let connection = link(&state.path()).await;
+    let ready = state.dir.path().join("ready");
+    // A program that never reads its input. In raw mode the terminal keeps
+    // all of it, so the input backs up; in canonical mode macOS drops what
+    // does not fit in a line and the input never backs up.
+    let terminal = start(
+        &connection,
+        state.dir.path(),
+        &format!("stty raw -echo; touch {}; exec sleep 60", ready.display()),
+    )
+    .await;
+    let stream = connection
+        .open(format!("terminal/{}", terminal.id))
+        .unwrap();
+    let (keys, mut screen) = stream.split();
+    eventually(|| ready.exists(), "the program never started").await;
+    let flood = async {
+        let message = framed(&InputMsg::KeyBytes(vec![b'x'; 256 << 10]));
+        while keys.send(&message).await.is_ok() {}
+        std::future::pending::<()>().await;
+    };
+    let ended = async {
+        loop {
+            match screen.recv().await {
+                Ok(Some(_)) => continue,
+                ended => return ended,
+            }
+        }
+    };
+
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            ended = ended => ended,
+            () = flood => unreachable!(),
+        }
+    })
+    .await
+    .expect("the stream ends rather than holding the input");
     assert!(ended.is_err(), "reset, not finished: {ended:?}");
     assert!(list(&connection).await[0].running);
 }

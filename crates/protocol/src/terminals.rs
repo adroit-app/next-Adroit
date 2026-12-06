@@ -5,11 +5,14 @@
 //! and ends it; or for a watch, which it answers with the list and then again
 //! each time the list changes, until the client ends the stream.
 //!
-//! A terminal itself is reached on a `terminal/<id>` stream. Every message
-//! on it is one felis frame, as felis writes it on its own socket: the
-//! server sends the answer to its attach (the terminal's size) and then each
-//! frame of the screen; the client sends input frames, keys and sizes among
-//! them, and nothing else. Those frames are felis's and are not typed here.
+//! A terminal itself is reached on a `terminal/<id>` stream, carrying felis
+//! frames as felis writes them on its own socket. The server sends the
+//! answer to its attach (the terminal's size) and then each frame of the
+//! screen; a frame larger than a link message comes in pieces, so the client
+//! joins the messages into one byte stream and reads it by the length each
+//! frame carries. The client sends one input frame a message, keys and sizes
+//! among them, and nothing else; input the terminal does not take in time
+//! cuts the client off. Those frames are felis's and are not typed here.
 
 use serde::{Deserialize, Serialize};
 

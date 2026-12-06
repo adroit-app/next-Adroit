@@ -11,17 +11,31 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use adroit_link::Stream;
 use adroit_protocol::terminals::{Terminal, TerminalsReply, TerminalsRequest};
-use adroit_term::{Attached, Error, Host, Start, id_of, name_of};
+use adroit_term::{Attached, Host, Start, id_of, name_of};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
 /// How long a starting host has to answer before the start is given up.
 const START: Duration = Duration::from_secs(10);
+
+/// How long a detach may wait on a host that does not read it.
+const DETACH: Duration = Duration::from_secs(5);
+
+/// How much of a window's input may wait for its terminal before the window
+/// is cut off.
+const INPUT: usize = 1 << 20;
+
+/// `frame` in messages the link carries: whole when it fits in one, else cut
+/// in pieces the client joins back, as felis's frames carry their length.
+fn pieces(frame: &[u8]) -> impl Iterator<Item = &[u8]> {
+    frame.chunks(adroit_link::MAX_MESSAGE)
+}
 
 pub struct Terminals {
     /// The folder the terminal host's files live in.
@@ -172,12 +186,17 @@ impl Terminals {
             }
         };
         let (to_client, mut from_client) = stream.split();
+        // Set while an input frame is partly written to the host: a detach
+        // written after it would be read as the rest of that frame.
+        let writing = std::sync::atomic::AtomicBool::new(false);
         let down = async {
             loop {
                 match screen.next().await {
                     Ok(Some(frame)) => {
-                        if to_client.send(frame).await.is_err() {
-                            return;
+                        for piece in pieces(&frame) {
+                            if to_client.send(piece).await.is_err() {
+                                return;
+                            }
                         }
                     }
                     Ok(None) => {
@@ -191,28 +210,53 @@ impl Terminals {
                 }
             }
         };
+        // The window is read apart from writing its input to the host, so a
+        // window that goes is noticed while its input waits for a program
+        // that does not read it; and a frame, once begun, is written to the
+        // end, as the host reads the next one from where it stops.
+        let held = std::sync::atomic::AtomicUsize::new(0);
+        let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let up = async {
-            while let Ok(Some(message)) = from_client.recv().await {
-                match keys.send(&message).await {
-                    Ok(()) => {}
-                    Err(e @ Error::NotInput(_)) => {
-                        to_client.reset(e.to_string());
-                        return;
-                    }
-                    Err(_) => return,
+            loop {
+                let Ok(Some(message)) = from_client.recv().await else {
+                    // The window closed; the terminal stays for the next one.
+                    to_client.finish();
+                    return;
+                };
+                let len = message.len();
+                if held.fetch_add(len, Ordering::Relaxed) + len > INPUT {
+                    to_client.reset("the terminal takes no more input");
+                    return;
+                }
+                let _ = queue.send(message);
+            }
+        };
+        let write = async {
+            while let Some(message) = queued.recv().await {
+                writing.store(true, Ordering::Relaxed);
+                let sent = keys.send(&message).await;
+                writing.store(false, Ordering::Relaxed);
+                held.fetch_sub(message.len(), Ordering::Relaxed);
+                if let Err(e) = sent {
+                    to_client.reset(e.to_string());
+                    return;
                 }
             }
-            // The window closed; the terminal stays for the next one.
-            to_client.finish();
+            std::future::pending().await
         };
         {
-            tokio::pin!(down, up);
+            tokio::pin!(down, up, write);
             tokio::select! {
                 () = &mut down => {}
                 () = &mut up => {}
+                () = &mut write => {}
             }
         }
-        let _ = keys.detach().await;
+        // A frame cut off halfway leaves the connection unreadable; dropping
+        // it detaches the window all the same.
+        if !writing.load(Ordering::Relaxed) {
+            let _ = tokio::time::timeout(DETACH, keys.detach()).await;
+        }
     }
 
     /// The running host, started first when none answers.
@@ -304,6 +348,26 @@ mod tests {
         let terminals = Terminals::new(dir.path().join("terminals"), host);
         std::fs::create_dir(&terminals.dir).unwrap();
         (terminals, dir)
+    }
+
+    #[test]
+    fn a_frame_a_message_holds_goes_whole() {
+        let frame = vec![7; adroit_link::MAX_MESSAGE];
+
+        assert_eq!(pieces(&frame).collect::<Vec<_>>(), vec![&frame[..]]);
+    }
+
+    #[test]
+    fn a_frame_larger_than_a_message_goes_in_pieces_that_join_back_into_it() {
+        let frame: Vec<u8> = (0..adroit_link::MAX_MESSAGE * 2 + 3)
+            .map(|i| i as u8)
+            .collect();
+
+        let pieces: Vec<&[u8]> = pieces(&frame).collect();
+
+        assert!(pieces.iter().all(|p| p.len() <= adroit_link::MAX_MESSAGE));
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces.concat(), frame);
     }
 
     #[tokio::test]
