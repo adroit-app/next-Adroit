@@ -91,6 +91,14 @@ try {
       "removed machine meters must stay removed",
     );
   }
+  const base = pathToFileURL(resolve("dist/storybook/iframe.html"));
+  await page.goto(`${base}?id=content--terminal-in-window&viewMode=story`);
+  await page.waitForSelector(".details-foot .meter", { state: "attached" });
+  assert.equal(
+    await page.locator(".details-foot").isVisible(),
+    true,
+    "terminals keep their machine meters",
+  );
   console.log("Details layout checks passed");
 } finally {
   await browser.close();

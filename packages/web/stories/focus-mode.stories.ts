@@ -11,9 +11,18 @@ import { shell } from "../src/shell.ts";
 
 const meta: Meta = { title: "Focus Mode" };
 export default meta;
+let cleanup = () => {};
 
 export const FocusedEditor: StoryObj = {
+  beforeEach: () => () => cleanup(),
   render: () => {
+    cleanup();
+    const lifetime = new AbortController();
+    let closePrompt: (() => Promise<string>) | undefined;
+    cleanup = () => {
+      lifetime.abort();
+      void closePrompt?.();
+    };
     const frame = shell();
     frame.sidebar.append(
       element("button", { type: "button", ariaLabel: "Fixture tree", textContent: "Sessions" }),
@@ -27,7 +36,7 @@ export const FocusedEditor: StoryObj = {
     chat.setAttribute("aria-label", "Fixture conversation");
     chat.connection = draftConnection(async () => undefined);
     frame.center.append(chat);
-    bindKeys(frame, { waiting() {}, draft() {} });
+    bindKeys(frame, { waiting() {}, draft() {}, signal: lifetime.signal });
     const handlers = new Set<(notice: NeovimNotice) => void>();
     let editor = "";
     const draw = (mode: NeovimMode) => {
@@ -52,8 +61,10 @@ export const FocusedEditor: StoryObj = {
         });
       }
     };
-    window.addEventListener("fixture-mode", (event) =>
-      draw((event as CustomEvent<NeovimMode>).detail),
+    window.addEventListener(
+      "fixture-mode",
+      (event) => draw((event as CustomEvent<NeovimMode>).detail),
+      { signal: lifetime.signal },
     );
     void neovimPrompt({
       async ask(request) {
@@ -61,6 +72,7 @@ export const FocusedEditor: StoryObj = {
           editor = request.editor;
           draw("normal");
         }
+        if (request.op === "close") return { text: "Prompt in Neovim" };
         return {};
       },
       listen(hear) {
@@ -68,6 +80,11 @@ export const FocusedEditor: StoryObj = {
         return () => handlers.delete(hear);
       },
     }).then(async (prompt) => {
+      closePrompt = () => prompt.close();
+      if (lifetime.signal.aborted) {
+        await prompt.close();
+        return;
+      }
       chat.promptInput = prompt;
       await chat.updateComplete;
       frame.element.dataset.modeReady = "true";

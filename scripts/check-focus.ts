@@ -43,6 +43,32 @@ try {
   await page.screenshot({ path: "dist/shots/focus-chat.png" });
   await page.getByLabel("Prompt, edited in Neovim").focus();
   await mode("INSERT");
+  await page.evaluate(() => {
+    const channel = (
+      window as unknown as {
+        __STORYBOOK_ADDONS_CHANNEL__: { emit(name: string, value: unknown): void };
+      }
+    ).__STORYBOOK_ADDONS_CHANNEL__;
+    channel.emit("setCurrentStory", { storyId: "page--session-by-keys", viewMode: "story" });
+  });
+  await page.waitForSelector('[data-mode-ready="true"]', { state: "detached" });
+  await page.waitForSelector('.sidebar [data-key="session:s-wait"]');
+  await page.evaluate(() =>
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "b",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  assert.equal(
+    await page.locator(".app").evaluate((app) => app.classList.contains("no-sidebar")),
+    true,
+    "a previous story must not consume the current story's keys",
+  );
   console.log("Focused area and published Neovim mode checks passed");
 } finally {
   await browser.close();

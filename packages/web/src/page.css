@@ -1809,6 +1809,9 @@ details.view-section > :not(summary) {
 .details-foot {
   flex: none;
 }
+.details-own:not([hidden]):has(.details-panel) ~ .details-foot {
+  display: none;
+}
 .details-foot > .contributed {
   max-height: none;
   gap: 10px;
