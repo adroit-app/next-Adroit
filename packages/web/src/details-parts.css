@@ -45,6 +45,11 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: auto;
+}
+.details-panel-foot > .details-part.fills:not(.folded) {
+  flex: none;
+  min-height: 220px;
 }
 .details-part-body[hidden] {
   display: none;

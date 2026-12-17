@@ -170,6 +170,7 @@ export function shell(keep?: Keep, narrow?: Narrow): Shell {
     }
     own.hidden = !describing || selecting;
     idle.hidden = describing && !selecting;
+    foot.hidden = describing && !selecting;
     app.dispatchEvent(new Event("contentvisibilitychange"));
   };
   for (const side of ["sidebar", "details"] as const) {
