@@ -84,6 +84,7 @@ details-check: playwright-pin storybook-build
     bun scripts/check-details.ts
     bun scripts/check-focus.ts
     bun scripts/check-mobile.ts
+    bun scripts/check-cache.ts
     bun scripts/check-pairing.ts
 
 # The bundling settings are kept out of `tauri.conf.json`, as building the

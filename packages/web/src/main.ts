@@ -20,9 +20,17 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { RunCommand, ShowView } from "./added-view.ts";
 import { inDesktopApp, layoutKept } from "./app-shell.ts";
+import { cachedConversation } from "./cached-conversation.ts";
+import {
+  openCachedConversation,
+  replayWhileOpen,
+  savedConversation,
+  type Preview,
+} from "./cached-opening.ts";
 import { machineHost, offerSessionPaths } from "./chat-host.ts";
 import { offerWindowRequests, shellHost } from "./chat-window.ts";
 import { type ContentView, content } from "./content.ts";
+import { ConversationCache } from "./conversation-cache.ts";
 import { readCorrespondence, readImportedHistory } from "./correspondence.ts";
 import { noticeExtra, tappedNotice } from "./desktop-notice.ts";
 import { pairWhenAccepted } from "./pairing-attempt.ts";
@@ -127,6 +135,7 @@ import { followKeptZoom, keptNotify, zoomBy } from "./window-settings.ts";
 import { addedAbout, runCommand, type StartOffer, type WorkWatch, watchWork } from "./work.ts";
 
 const app = document.getElementById("app") as HTMLElement;
+const conversationCache = new ConversationCache();
 
 /** What the header calls the machine that served the page: its host. */
 // In the desktop app, its shell: the shell holds the links and the page asks
@@ -502,15 +511,28 @@ async function main(): Promise<void> {
       drawTrees();
       markShownRead();
     },
-    async mount(resource, pane, alive, shownFocused) {
+    async mount(resource, pane, alive, shownFocused, signal) {
       const focused = () => shownFocused() && !choosingInTree;
       const place = places.get(resource.machine);
       if (!place) {
         failed(pane, "This machine is no longer in this window");
         return;
       }
+      const saved =
+        resource.kind === "session"
+          ? await savedConversation({
+              cache: conversationCache,
+              machine: place.server,
+              session: resource.id,
+            })
+          : undefined;
+      if (!alive()) return;
+      const preview = saved ? cachedConversation(saved, () => location.reload()) : undefined;
+      preview?.mount(pane.center);
+      if (preview) signal.addEventListener("abort", () => preview.close(), { once: true });
       const linked = place.link;
       if (!linked) {
+        if (preview) return { close: () => preview.close() };
         pane.center.replaceChildren(
           element(
             "div",
@@ -539,6 +561,8 @@ async function main(): Promise<void> {
             }),
           (id) => place.relayNotices?.review(id),
           (session) => forgetOn(place, session),
+          signal,
+          preview,
         );
       if (resource.kind === "terminal") {
         const { terminalScreen } = await import("./terminal-screen.ts");
@@ -889,6 +913,7 @@ async function main(): Promise<void> {
         return;
       }
       addMachine(localStorage, machine);
+      void conversationCache.allowMachine(machine.server);
       const kept = places.get(machine.server);
       if (kept) kept.url = machine.address;
       else join(machine);
@@ -924,6 +949,7 @@ async function main(): Promise<void> {
           status.failed("The session was not forgotten", refused);
           return;
         }
+        void conversationCache.remove(place.server, session.id);
         contents.prune(
           (one) =>
             !(one.kind === "session" && one.machine === place.server && one.id === session.id),
@@ -966,7 +992,9 @@ async function main(): Promise<void> {
                 removeDialog(place.name, () => {
                   removeMachine(localStorage, place.server);
                   // Every view and link of it goes with the page it was in.
-                  location.replace(location.pathname + location.search);
+                  void conversationCache
+                    .removeMachine(place.server)
+                    .finally(() => location.replace(location.pathname + location.search));
                 });
               },
             }),
@@ -1625,6 +1653,8 @@ async function showSession(
   retarget: (session: Session) => void,
   reviewRelay: (id: string) => void,
   forget: (session: Session) => void,
+  signal: AbortSignal,
+  savedPreview?: Preview,
 ): Promise<ContentView | undefined> {
   let session = place.sessions.find((one) => one.id === id);
   if (session === undefined) {
@@ -1634,6 +1664,10 @@ async function showSession(
   }
   session = place.sessions.find((one) => one.id === id) ?? session;
   if (session === undefined) {
+    if (savedPreview) {
+      savedPreview.failed();
+      return { close: () => savedPreview.close() };
+    }
     failed(frame, `No session ${id} on ${place.name}`);
     return;
   }
@@ -1647,12 +1681,30 @@ async function showSession(
     );
     return { waiting: true, close() {} };
   }
-  let connection = await sessionChat(
-    link.open(`session/${id}`),
-    linkBlobs(() => link.open("blob"), id),
-  );
+  const historyId = id;
+  const opening = await openCachedConversation({
+    parent: frame.center,
+    signal,
+    preview: savedPreview,
+    cache: conversationCache,
+    machine: place.server,
+    session: historyId,
+    current,
+    retry: () => location.reload(),
+    open: () =>
+      sessionChat(
+        link.open(`session/${historyId}`),
+        linkBlobs(() => link.open("blob"), historyId),
+        { history: (read) => conversationCache.remember(place.server, historyId, read) },
+      ),
+  });
+  if (!opening) return;
+  if ("offline" in opening) return { close: () => opening.offline.close() };
+  let connection = opening.connection;
+  const preview = opening.preview;
   if (!current()) {
     connection.close();
+    preview?.close();
     return;
   }
   // The sessions watch may have told more of it while the chat connected.
@@ -1716,6 +1768,7 @@ async function showSession(
       const replacement = await sessionChat(
         link.open(`session/${next.id}`),
         linkBlobs(() => link.open("blob"), next.id),
+        { history: (read) => conversationCache.remember(place.server, next.id, read) },
       );
       if (!current()) {
         replacement.close();
@@ -1815,6 +1868,7 @@ async function showSession(
         location.hash = on(place, `#/session/${encodeURIComponent(reply.session.id)}`);
     },
   });
+  preview?.mount(frame.center);
   if (narrow.matches) frame.toggle("details", false, false);
   const view: ContentView = {
     session: {
@@ -1826,6 +1880,7 @@ async function showSession(
       },
     },
     close() {
+      preview?.close();
       native.close();
       draft.close();
       void prompt?.close().catch((error) => console.debug("Neovim had closed already", error));
@@ -1846,6 +1901,20 @@ async function showSession(
     },
   };
   await chat.updateComplete;
+  if (preview) {
+    try {
+      if (!(await replayWhileOpen(connection, signal))) {
+        view.close();
+        return;
+      }
+      await chat.updateComplete;
+      preview.close();
+    } catch {
+      connection.close();
+      preview.failed();
+      return view;
+    }
+  }
   if (!current()) {
     view.close();
     return;
