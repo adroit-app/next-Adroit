@@ -3,6 +3,7 @@
 // tree beside the one chosen, as Adroit's window does.
 
 import "@adroit-app/chat-ui";
+import type { AdroitChat } from "@adroit-app/chat-ui";
 import {
   type NeovimLink,
   type NeovimNotice,
@@ -39,6 +40,7 @@ import { element } from "./dom.ts";
 import { draftPlace, draftScreen } from "./draft.ts";
 import type { ClipHolder } from "./file-operations.ts";
 import { fileView } from "./file-view.ts";
+import { type FolderImages, folderImages } from "./folder-images.ts";
 import { chooseFolder } from "./folder-dialog.ts";
 import type { FilePlaces, FileReply } from "./folders.ts";
 import { completing, completions, recentFolders } from "./start-folders.ts";
@@ -50,6 +52,7 @@ import type { Action } from "./keys.ts";
 import { keepLinked } from "./linked.ts";
 import { addMachinePrompt, askDialog, removeDialog, renameDialog } from "./machine-add.ts";
 import { machineView } from "./machine-view.ts";
+import { keptMarkdownImages, markdownPolicy } from "./markdown-images.ts";
 import {
   addMachine,
   at,
@@ -1808,6 +1811,7 @@ async function showSession(
   );
   const theme = chatTheme();
   if (theme !== undefined) chat.theme = theme;
+  let images = offerChatImages(chat, link, session.cwd);
   const draft = bindPromptDraft(chat, promptDrafts, place.drafts, id);
   const prompt = desktop ? await promptInNeovim(desktop) : undefined;
   if (prompt) chat.promptInput = prompt;
@@ -1846,6 +1850,8 @@ async function showSession(
       id = next.id;
       session = next;
       offerSessionPaths(chat, host, next.cwd);
+      images?.close();
+      images = offerChatImages(chat, link, next.cwd);
       chat.connection = {
         ...watched.tee(connection),
         prompt: unsettled.keep(
@@ -1911,7 +1917,13 @@ async function showSession(
       held: heldFiles(link),
     },
     showFile,
-    openFile: (path, closed) => fileView((name) => link.open(name), path, closed),
+    openFile: (path, closed) =>
+      fileView(
+        (name) => link.open(name),
+        path,
+        closed,
+        cwd && path.startsWith(`${cwd.replace(/\/$/, "")}/`) ? cwd : undefined,
+      ),
     run: (subject, extension, id, argument) =>
       runCommand(link.open("command"), extension, id, subject, argument),
     show: showOn(place),
@@ -1952,6 +1964,7 @@ async function showSession(
       draft.close();
       void prompt?.close().catch((error) => console.debug("Neovim had closed already", error));
       connection.close();
+      images?.close();
       screen?.close();
     },
     focus() {
@@ -1991,6 +2004,31 @@ async function showSession(
     screen.rename();
   } else if (!connection.readOnly && focused()) chat.focusInput();
   return view;
+}
+
+/**
+ * Draws `chat`'s Markdown with the images this browser allows, those on the
+ * machine read through a ticket for the session's folder `cwd`.
+ */
+function offerChatImages(
+  chat: AdroitChat,
+  link: Link,
+  cwd: string | null | undefined,
+): FolderImages | undefined {
+  chat.markdown = markdownPolicy(keptMarkdownImages());
+  if (!cwd) {
+    chat.files = null;
+    return undefined;
+  }
+  const images = folderImages(
+    (name) => link.open(name),
+    cwd,
+    (files) => {
+      chat.files = files;
+    },
+  );
+  chat.files = images.files;
+  return images;
 }
 
 function failed(frame: Shell, error: unknown): void {
