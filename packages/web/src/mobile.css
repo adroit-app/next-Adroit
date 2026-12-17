@@ -16,13 +16,22 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   html,
   body {
-    overflow: hidden;
+    overflow: clip;
+    max-width: 100%;
     overscroll-behavior: none;
   }
   body {
     position: fixed;
     top: var(--viewport-top, 0px);
+    left: 0;
+    right: 0;
     width: 100%;
+  }
+  #app,
+  .app {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
   }
   .pair-page {
     height: var(--viewport-height, 100%);
@@ -154,6 +163,10 @@
   }
   adroit-chat {
     --adroit-chat-font-scale: 1.2;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    touch-action: pan-y pinch-zoom;
   }
   .console-empty {
     padding: 20px 16px;

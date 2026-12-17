@@ -162,6 +162,87 @@ try {
   if (!menu || menu.y < 47 || menu.y + menu.height > 810)
     overlayFailures.push("the window menu must stay within the safe area");
   assert.deepEqual(overlayFailures, []);
+  await page.goto(`${base}?id=page--phone-wide-messages&viewMode=story&globals=theme:light`);
+  await page.waitForSelector("adroit-chat .parts-inner");
+  await page.waitForTimeout(200);
+  const horizontal = await page.evaluate(() => {
+    const chat = document.querySelector("adroit-chat");
+    const parts = chat?.shadowRoot?.querySelector<HTMLElement>(".parts");
+    if (!parts) throw new Error("missing transcript");
+    parts.scrollLeft = 100;
+    return {
+      transcriptWidth: parts.clientWidth,
+      contentWidth: parts.scrollWidth,
+      left: parts.scrollLeft,
+      pageWidth: document.documentElement.scrollWidth,
+      viewportWidth: innerWidth,
+    };
+  });
+  console.log({ horizontal });
+  const touch = await page.context().newCDPSession(page);
+  await page.locator("adroit-chat .parts").evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: 195, y: 500 }],
+  });
+  for (let at = 1; at <= 10; at++) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: 195, y: 500 - at * 20 }],
+    });
+    await page.waitForTimeout(20);
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForFunction(
+    () =>
+      (document.querySelector("adroit-chat")?.shadowRoot?.querySelector(".parts")?.scrollTop ?? 0) >
+      0,
+  );
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { x: 155, y: 300, id: 1 },
+      { x: 235, y: 300, id: 2 },
+    ],
+  });
+  for (let at = 1; at <= 10; at++) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [
+        { x: 155 - at * 5, y: 300, id: 1 },
+        { x: 235 + at * 5, y: 300, id: 2 },
+      ],
+    });
+    await page.waitForTimeout(20);
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  console.log("pinch", await page.evaluate(() => window.visualViewport?.scale));
+  await page.waitForFunction(() => (window.visualViewport?.scale ?? 1) > 1);
+  await touch.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+  await touch.detach();
+  const displaced = await page.evaluate(() => {
+    const wide = document.createElement("div");
+    wide.style.cssText = "width:200vw;height:1px";
+    document.body.append(wide);
+    document.body.scrollLeft = 100;
+    const left = document.body.scrollLeft;
+    wide.remove();
+    document.body.scrollLeft = 0;
+    return left;
+  });
+  assert.equal(displaced, 0, "an oversized overlay must not make the phone's body pan sideways");
+  assert.equal(
+    horizontal.left,
+    0,
+    "long messages must not make the whole conversation scroll sideways",
+  );
+  assert.equal(
+    horizontal.pageWidth,
+    horizontal.viewportWidth,
+    "long messages must not widen the phone workspace",
+  );
   console.log("Phone navigation, touch targets and safe-area checks passed");
 } finally {
   await browser.close();
