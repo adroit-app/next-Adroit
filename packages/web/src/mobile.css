@@ -181,6 +181,11 @@
     font-size: 16px;
     min-height: 44px;
   }
+  .settings-row-control input:not([type="checkbox"]),
+  .settings-row-control select,
+  .settings-row-control textarea {
+    max-width: 100%;
+  }
   .settings-page .settings-row-control input:not([type="checkbox"]),
   .settings-page .settings-row-control select,
   .settings-page .settings-row-control textarea {
@@ -298,11 +303,6 @@
     flex-wrap: nowrap;
   }
   .settings-row-control {
-    max-width: 100%;
-  }
-  .settings-row-control input:not([type="checkbox"]),
-  .settings-row-control select,
-  .settings-row-control textarea {
     max-width: 100%;
   }
   :root input.switch,
