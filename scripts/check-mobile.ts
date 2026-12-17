@@ -180,6 +180,29 @@ try {
   });
   console.log({ horizontal });
   const touch = await page.context().newCDPSession(page);
+  const table = page.locator("adroit-chat table").first();
+  await table.scrollIntoViewIfNeeded();
+  await table.evaluate((element) => {
+    element.scrollLeft = 0;
+  });
+  const tableBox = await table.boundingBox();
+  if (!tableBox) throw new Error("missing wide table");
+  const dragY = tableBox.y + tableBox.height * 0.75;
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: 250, y: dragY }],
+  });
+  for (let at = 1; at <= 10; at++) {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: 250 - at * 15, y: dragY }],
+    });
+    await page.waitForTimeout(20);
+  }
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const tableLeft = await table.evaluate((element) => element.scrollLeft);
+  console.log({ tableLeft });
+  assert.equal(tableLeft, 0, "a one-finger sideways drag must not pan inside the phone chat");
   await page.locator("adroit-chat .parts").evaluate((element) => {
     element.scrollTop = 0;
   });
@@ -222,6 +245,14 @@ try {
   await page.waitForFunction(() => (window.visualViewport?.scale ?? 1) > 1);
   await touch.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
   await touch.detach();
+  const prompt = page.locator("adroit-chat .draft textarea");
+  await prompt.tap();
+  await prompt.fill("A touch prompt");
+  assert.equal(
+    await prompt.inputValue(),
+    "A touch prompt",
+    "tapping and editing the prompt must stay usable",
+  );
   const displaced = await page.evaluate(() => {
     const wide = document.createElement("div");
     wide.style.cssText = "width:200vw;height:1px";

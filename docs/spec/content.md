@@ -68,7 +68,9 @@ is drawn without the machine it came from.
 
 On a phone, the conversation has the screen to itself. The tree and details
 open one at a time over it and can be dismissed by tapping outside them.
-Phone panel choices do not replace the desktop arrangement.
+Phone panel choices do not replace the desktop arrangement. A one-finger
+horizontal drag in the conversation does not pan it; vertical scrolling and
+two-finger zoom remain available.
 
 In a browser or a home-screen app, controls stay clear of the device's
 safe areas and the on-screen keyboard. The page remains zoomable.

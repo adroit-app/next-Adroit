@@ -7,6 +7,7 @@ import { type FocusMode, focusMode } from "./focus-mode.ts";
 import { type IconName, icon } from "./icons.ts";
 import { keyGlyphs } from "./key-glyph.ts";
 import { type Action, type Area, hints, keysOf, sendKey } from "./keys.ts";
+import { bindPhoneChatPan } from "./phone-chat-pan.ts";
 import { NARROW_QUERY, onNarrow, type Side, toggled } from "./sides.ts";
 import { modeTip, status } from "./status-line.ts";
 import type { SessionState } from "./tree-rows.ts";
@@ -157,6 +158,7 @@ export function shell(keep?: Keep, narrow: Narrow = matchMedia(NARROW_QUERY)): S
     element("span", { className: "flex-spacer" }),
     keyList,
   );
+  bindPhoneChatPan(center, narrow);
   center.tabIndex = -1;
   details.tabIndex = -1;
   const app = element("div", { className: "app" }, header, body, footer);
