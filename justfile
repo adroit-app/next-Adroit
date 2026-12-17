@@ -82,6 +82,7 @@ stamp-check:
 # Check the Details panel's geometry in a real browser, without a server.
 details-check: playwright-pin storybook-build
     bun scripts/check-details.ts
+    bun scripts/check-focus.ts
 
 # The bundling settings are kept out of `tauri.conf.json`, as building the
 # app checks every program it bundles is there.

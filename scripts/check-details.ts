@@ -1,5 +1,6 @@
 // Checks the real panel inside a content pane, from static Storybook files.
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -7,10 +8,11 @@ import { chromium } from "playwright";
 const browser = await chromium.launch({ args: ["--allow-file-access-from-files"] });
 try {
   const page = await browser.newPage();
+  await mkdir("dist/shots", { recursive: true });
   for (const height of [700, 1500]) {
     await page.setViewportSize({ width: 1100, height });
     const base = pathToFileURL(resolve("dist/storybook/iframe.html"));
-    await page.goto(`${base}?id=details-layout--mixed-in-pane&viewMode=story`);
+    await page.goto(`${base}?id=details-layout--mixed-in-pane&viewMode=story&globals=theme:light`);
     await page.waitForSelector(".content-pane-details .timeline-tree");
     const boxes = await page.evaluate(() => {
       const box = (selector: string) => {
@@ -68,6 +70,7 @@ try {
       false,
       "there must be no duplicate machine footer",
     );
+    await page.locator(".details").screenshot({ path: `dist/shots/details-fixed-${height}.png` });
     await page.goto(`${base}?id=details-layout--hidden-meters&viewMode=story`);
     await page.waitForSelector(".timeline-tree");
     assert.equal(
