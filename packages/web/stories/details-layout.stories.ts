@@ -101,6 +101,11 @@ function fixture(hiddenMeters = false): HTMLElement {
       { tab: "t1", pane: "p1" },
     ),
   );
+  frame.element.addEventListener("fixture-content", (event) => {
+    if (!(event instanceof CustomEvent)) return;
+    if (event.detail) panes.show();
+    else panes.hide();
+  });
   return frame.element;
 }
 

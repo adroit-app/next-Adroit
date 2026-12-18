@@ -359,6 +359,17 @@ export function shownLayout(
   };
 }
 
+/**
+ * Where the tab chosen at `at` in `before` stands in `after`: by its name
+ * when it was moved, else in the same place, as a renamed one is.
+ */
+export function tabAfter(before: PanelLayout, at: number, after: PanelLayout): number {
+  const title = before.tabs[at]?.title;
+  if (after.tabs[at]?.title === title) return at;
+  const moved = after.tabs.findIndex((tab) => tab.title === title);
+  return moved >= 0 ? moved : Math.max(0, Math.min(at, after.tabs.length - 1));
+}
+
 export function keptPanel(): PanelLayout {
   return panelLayout(localStorage.getItem(KEY));
 }
@@ -369,4 +380,13 @@ export function keepPanel(layout: PanelLayout): void {
 
 export function forgetPanel(): void {
   localStorage.removeItem(KEY);
+}
+
+/** Calls `changed` when another window keeps a layout; returns a function that stops it. */
+export function followKeptPanel(changed: () => void): () => void {
+  const stored = (event: StorageEvent) => {
+    if (event.key === KEY || event.key === null) changed();
+  };
+  addEventListener("storage", stored);
+  return () => removeEventListener("storage", stored);
 }

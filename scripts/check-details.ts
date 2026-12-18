@@ -7,7 +7,7 @@ import { chromium } from "playwright";
 
 const browser = await chromium.launch({ args: ["--allow-file-access-from-files"] });
 try {
-  const page = await browser.newPage();
+  const page = await (await browser.newContext()).newPage();
   await mkdir("dist/shots", { recursive: true });
   for (const height of [700, 1500]) {
     await page.setViewportSize({ width: 1100, height });
@@ -99,6 +99,53 @@ try {
     );
   }
   const base = pathToFileURL(resolve("dist/storybook/iframe.html"));
+  await page.goto(`${base}?id=details-layout--mixed-in-pane&viewMode=story`);
+  await page.waitForSelector(".content-pane-details .timeline-tree");
+  const settings = await page.context().newPage();
+  await settings.goto(`${base}`);
+  const tab = (title: string, ...components: string[]) => ({
+    title,
+    icon: null,
+    components: components.map((component) => ({ component })),
+  });
+  const keep = (...tabs: ReturnType<typeof tab>[]) =>
+    settings.evaluate(
+      (text) => localStorage.setItem("adroit.panel", text),
+      JSON.stringify({ version: 2, tabs, foot: [] }),
+    );
+  const panel = page.locator(".content-pane-details .details-panel");
+  await keep(tab("First", "images"), tab("Second", "timeline"));
+  await panel.locator(".panel-tab", { hasText: "Second" }).click();
+  await panel.locator(".timeline-tree").first().waitFor();
+  assert.equal(
+    await panel.locator('[data-component="machine"]').count(),
+    0,
+    "a component removed in another window must leave the open panel",
+  );
+  await keep(tab("Second", "facts"), tab("First", "images"));
+  await panel.locator('[data-component="facts"]').waitFor();
+  assert.equal(
+    await panel.locator(".panel-tab.active").textContent(),
+    "Second",
+    "the chosen tab must stay chosen when the tabs are moved",
+  );
+  const shows = (on: boolean) =>
+    page.evaluate(
+      (on) =>
+        document
+          .querySelector("[data-details-fixture]")
+          ?.dispatchEvent(new CustomEvent("fixture-content", { detail: on })),
+      on,
+    );
+  await shows(false);
+  // Kept by the session's own window, which gets no storage event.
+  await page.evaluate(
+    (text) => localStorage.setItem("adroit.panel", text),
+    JSON.stringify({ version: 2, tabs: [tab("Only", "timeline")], foot: [] }),
+  );
+  await shows(true);
+  await panel.locator('[data-component="timeline"]').waitFor();
+  await settings.close();
   await page.goto(`${base}?id=content--terminal-in-window&viewMode=story`);
   await page.waitForSelector(".details-foot .meter", { state: "attached" });
   assert.equal(

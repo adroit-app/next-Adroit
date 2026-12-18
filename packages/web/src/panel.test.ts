@@ -8,6 +8,7 @@ import {
   panelText,
   place,
   shownLayout,
+  tabAfter,
 } from "./panel.ts";
 
 const titles = (layout: PanelLayout) => layout.tabs.map((tab) => tab.title);
@@ -172,6 +173,29 @@ describe("panelLayout", () => {
       }),
     );
     expect(titles(layout)).toEqual(["Overview"]);
+  });
+});
+
+describe("tabAfter", () => {
+  const tabs = (...names: string[]): PanelLayout => ({
+    tabs: names.map((title) => ({ title, icon: null, components: [] })),
+    foot: [],
+  });
+
+  it("stays on the chosen tab when the tabs are moved", () => {
+    expect(tabAfter(tabs("A", "B", "C"), 2, tabs("C", "A", "B"))).toBe(0);
+  });
+
+  it("stays in place when the chosen tab is renamed", () => {
+    expect(tabAfter(tabs("A", "B", "C"), 1, tabs("A", "Z", "C"))).toBe(1);
+  });
+
+  it("stays in place among tabs of the same name", () => {
+    expect(tabAfter(tabs("New tab", "New tab"), 1, tabs("New tab", "New tab"))).toBe(1);
+  });
+
+  it("is the last tab when the chosen one, at the end, is removed", () => {
+    expect(tabAfter(tabs("A", "B", "C"), 2, tabs("A", "B"))).toBe(1);
   });
 });
 
