@@ -1,5 +1,6 @@
 // Checks where the tree's rows open, by click, key and menu, in a real browser.
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
@@ -7,6 +8,7 @@ import { chromium } from "playwright";
 const browser = await chromium.launch({ args: ["--allow-file-access-from-files"] });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await mkdir("dist/shots", { recursive: true });
   const base = pathToFileURL(resolve("dist/storybook/iframe.html"));
   const rows = page.locator(".list-rows:not(.sidebar-inbox) > a.session[data-key]");
   const row = (id: string) =>
@@ -55,6 +57,53 @@ try {
   await page.getByLabel("Fixture input").fill("not yet sent");
   await row(a).click();
   await shows(`draft *${a}`, "a draft with an unsent prompt is kept");
+
+  await page.goto(
+    `${base}?id=tree-open--sessions-and-terminals&viewMode=story&globals=theme:light`,
+  );
+  await row("s-run").waitFor();
+  const tree = page.locator(".list-rows:not(.sidebar-inbox) > [data-key]");
+  assert.deepEqual(
+    await tree.evaluateAll((all) =>
+      all.map((one) => {
+        const row = one as HTMLElement;
+        return `${row.dataset.depth} ${row.dataset.key?.split("/").at(-1)}`;
+      }),
+    ),
+    [
+      "0 environment",
+      "1 next-Adroit",
+      "2 next-Adroit",
+      "3 session:s-wait",
+      "4 session-terminals:k7f3",
+      "5 terminal:t-shell",
+      "5 terminal:t-vim",
+      "3 session:s-web",
+      "2 next-Adroit",
+      "3 redesign",
+      "4 session:s-run",
+      "5 session-terminals:m2pq",
+      "6 terminal:t-dev",
+      "4 redesign",
+      "5 terminal:t-hand",
+      "1 adroit-chat",
+      "2 adroit-chat",
+      "3 session:s-chat",
+    ],
+  );
+  const group = page.locator('[data-key="session-terminals:m2pq"]');
+  await group.getByLabel("Open shell here").click();
+  assert.equal(
+    JSON.parse((await page.locator(".terminal-started").textContent()) ?? "{}").session,
+    "m2pq",
+    "a terminal started beside a session's others is opened from that session",
+  );
+  const folder = page.locator('[data-kind="worktree"]');
+  await page.mouse.move(1000, 600);
+  assert.equal(await folder.getByLabel("Open shell here").isVisible(), false);
+  await folder.hover();
+  assert.equal(await folder.getByLabel("Open shell here").isVisible(), true);
+  await page.screenshot({ path: "dist/shots/tree-terminals.png" });
   console.log("Opening from the tree checks passed");
 } finally {
   await browser.close();

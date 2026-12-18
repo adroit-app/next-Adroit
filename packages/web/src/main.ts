@@ -690,6 +690,7 @@ async function main(): Promise<void> {
     cwd: string | null,
     command: string[],
     focus: () => boolean = () => true,
+    session?: string,
   ): Promise<void> => {
     const linked = place.link;
     if (!linked) throw new Error(`${place.name} is not linked`);
@@ -705,6 +706,7 @@ async function main(): Promise<void> {
       command,
       cols: 80,
       rows: 24,
+      ...(session === undefined ? {} : { session }),
     });
     if (reply.op === "refused") throw new Error(reply.reason);
     if (reply.op !== "started")
@@ -1017,7 +1019,7 @@ async function main(): Promise<void> {
     const tree = sidebar(
       Date.now,
       machine.name,
-      (cwd, command) => openTerminal(place, cwd, command),
+      (cwd, command, session) => openTerminal(place, cwd, command, undefined, session),
       () => pick(place),
       () => scratchDraft(place),
       {
@@ -1299,7 +1301,12 @@ async function main(): Promise<void> {
           : (place.sessions.find((one) => one.id === session)?.cwd ??
             place.terminals.find((one) => one.id === terminal)?.cwd ??
             null);
-      openTerminal(place, cwd, command).catch((error: unknown) =>
+      const from =
+        row === undefined
+          ? (place.sessions.find((one) => one.id === session)?.code ??
+            place.terminals.find((one) => one.id === terminal)?.session)
+          : row.conversation;
+      openTerminal(place, cwd, command, undefined, from).catch((error: unknown) =>
         status.failed("The terminal could not be opened", error),
       );
     },

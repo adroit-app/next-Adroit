@@ -15,6 +15,8 @@ export interface Row {
   terminal?: string;
   /** Empty for a scratch folder, null to ask for one. */
   cwd?: string | null;
+  /** The code of the conversation the row is of, or whose terminals it holds. */
+  conversation?: string;
   /** The fingerprint of the machine the row is of. */
   machine?: string;
 }
@@ -348,6 +350,7 @@ function selectedRow(frame: Shell): Row | undefined {
     ...(key.startsWith("session:") ? { session: key.slice("session:".length) } : {}),
     ...(key.startsWith("terminal:") ? { terminal: key.slice("terminal:".length) } : {}),
     ...(cwd === undefined ? {} : { cwd }),
+    ...(row.dataset.conversation === undefined ? {} : { conversation: row.dataset.conversation }),
   };
 }
 

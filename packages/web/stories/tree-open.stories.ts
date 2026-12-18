@@ -6,7 +6,7 @@ import { bindKeys } from "../src/page-keys.ts";
 import { bindRowMenu } from "../src/row-menu-dom.ts";
 import { shell } from "../src/shell.ts";
 import { sidebar } from "../src/sidebar.ts";
-import { NOW, SESSIONS } from "./machine.ts";
+import { NOW, ROOT, SESSIONS } from "./machine.ts";
 
 const meta: Meta = { title: "Tree open" };
 export default meta;
@@ -55,6 +55,47 @@ export const FromTheTree: StoryObj = {
     bindRowMenu(frame.sidebar, { run }, bound.signal);
     fixture.open({ kind: "draft", machine: "fixture", id: "draft" });
     frame.element.append(shown);
+    return frame.element;
+  },
+};
+
+/** Sessions holding the terminals opened from them, beside terminals opened from none. */
+export const SessionsAndTerminals: StoryObj = {
+  render: () => {
+    const frame = shell();
+    const started = element("output", { className: "terminal-started" });
+    const tree = sidebar(
+      () => NOW,
+      "mac-studio",
+      async (cwd, command, session) => {
+        started.textContent = JSON.stringify({ cwd, command, session });
+      },
+    );
+    frame.sidebar.append(tree.element);
+    const worktree = `${ROOT}/.claude/worktrees/redesign`;
+    const codes: Record<string, string> = { "s-wait": "k7f3", "s-run": "m2pq" };
+    const terminal = (id: string, title: string, cwd: string, session?: string) => ({
+      id,
+      title,
+      cwd,
+      workspace: ROOT,
+      worktree: cwd,
+      running: true,
+      rows: 24,
+      cols: 80,
+      ...(session === undefined ? {} : { session }),
+    });
+    tree.update(
+      SESSIONS.map((session) => ({ ...session, code: codes[session.id] })),
+      "s-wait",
+      [
+        terminal("t-shell", "zsh", ROOT, "k7f3"),
+        terminal("t-vim", "README.md - nvim", ROOT, "k7f3"),
+        terminal("t-dev", "just page", worktree, "m2pq"),
+        terminal("t-hand", "zsh", worktree),
+      ],
+    );
+    frame.element.append(started);
     return frame.element;
   },
 };
