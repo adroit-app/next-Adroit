@@ -26,10 +26,15 @@ export interface Sidebar {
   rename(name: string): void;
 }
 
+/** Where a row opens: in place of the view shown, or in a tab of its own. */
+export type OpenWhere = "here" | "tab";
+
 /** What a machine's part of the tree does besides drawing it. */
 export interface SidebarMachine {
   /** The page's place `hash` as a place on this machine. */
   at(hash: string): string;
+  /** Opens the row leading to the page's place `hash`. */
+  open?(hash: string, where: OpenWhere): void;
   /** Asks to rename it, for a machine the window added. */
   rename?(): void;
   /** Asks to remove it, for a machine the window added. */
@@ -123,16 +128,21 @@ export function sidebar(
     rows,
     inbox,
   );
+  const rowAt = (event: Event) =>
+    event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-key]") : null;
+  // A press with Shift selects the text up to it, and the click still opens the row.
+  panel.addEventListener("mousedown", (event) => {
+    if (event.shiftKey && rowAt(event)) event.preventDefault();
+  });
   panel.addEventListener("click", (event) => {
-    if (
-      !draft ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.shiftKey
-    )
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey) return;
+    const row = rowAt(event);
+    if (row && place.open) {
+      event.preventDefault();
+      place.open(row.hash, event.shiftKey ? "tab" : "here");
       return;
+    }
+    if (!draft || event.shiftKey) return;
     const anchor = event.target instanceof Element ? event.target.closest("a") : null;
     if (anchor?.getAttribute("href") !== at(newSessionHref())) return;
     event.preventDefault();

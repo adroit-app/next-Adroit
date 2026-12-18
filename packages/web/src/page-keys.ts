@@ -1,6 +1,7 @@
 // The page's keys: where they are, and what each action does there.
 
 import { moveInChat } from "./chat-keys.ts";
+import { shiftClick } from "./dom.ts";
 import { showKeyList } from "./key-list.ts";
 import { focusMode, insideChat } from "./focus-mode.ts";
 import { pageFirst } from "./key-order.ts";
@@ -157,6 +158,11 @@ export function bindKeys(frame: Shell, parts: KeyParts): (action: Action) => voi
         return moveRow(frame, Infinity);
       case "cursor.go":
         return deepActive()?.click();
+      case "cursor.go_tab": {
+        const row = deepActive();
+        if (row) shiftClick(row);
+        return;
+      }
       case "cursor.fold":
         return fold(frame);
       case "prompt.write":

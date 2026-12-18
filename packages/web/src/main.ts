@@ -120,7 +120,7 @@ import {
   takeShownPlaces,
 } from "./settings-window.ts";
 import { type Shell, shell } from "./shell.ts";
-import { newSessionHref, type Sidebar, sidebar } from "./sidebar.ts";
+import { newSessionHref, type OpenWhere, type Sidebar, sidebar } from "./sidebar.ts";
 import { NARROW_QUERY } from "./sides.ts";
 import { status } from "./status-line.ts";
 import {
@@ -482,6 +482,8 @@ async function main(): Promise<void> {
   };
   // Set until the new session's draft is drawn to take the keys to its kept conversations.
   let resuming = false;
+  // The place a row of the tree asked to open, until the page has moved to it.
+  let opening: { hash: string; where: OpenWhere } | undefined;
   const contents = content(frame, {
     keep:
       layoutKept(desktop ? getCurrentWindow().label : undefined) === "local"
@@ -658,6 +660,7 @@ async function main(): Promise<void> {
       }
       return {
         draft,
+        unsent: () => draft?.unsent() ?? false,
         close() {
           draft?.close();
         },
@@ -1019,6 +1022,11 @@ async function main(): Promise<void> {
       () => scratchDraft(place),
       {
         at: (hash) => at(machine.server, home, hash),
+        open(hash, where) {
+          if (location.hash === hash) return;
+          opening = { hash, where };
+          location.hash = hash;
+        },
         ...(machine.home
           ? {}
           : {
@@ -1084,6 +1092,8 @@ async function main(): Promise<void> {
     // Each move leaves what was shown before, and only the latest move
     // draws: one still opening when the user moves on is given up.
     const move = ++moves;
+    const where = opening?.hash === location.hash ? opening.where : "tab";
+    opening = undefined;
     shownSession = undefined;
     const isCurrent = () => move === moves;
     const { place: routedPlace, hash } = here();
@@ -1111,7 +1121,7 @@ async function main(): Promise<void> {
             machine: place.server,
             id: terminal ?? id ?? "",
           },
-          false,
+          where,
           !choosingAView,
         );
       } else if (settings !== undefined) {
