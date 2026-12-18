@@ -103,12 +103,26 @@ export function unanswered(error: unknown): boolean {
 }
 
 /**
- * Subscribes to the session on `stream` from its first entry and resolves
- * once the host has said which session it holds and what the agent can do.
+ * Subscribes to the session on `stream` from its first entry, or from where
+ * `options.resume` ends, and resolves once the host has said which session it
+ * holds and what the agent can do.
  */
 export interface SessionChatOptions {
   /** Save lazily: a host can debounce copies of a long conversation. */
   history?(read: (maxUpdates?: number) => ConversationReplay): void;
+  /**
+   * A saved copy of the conversation to go on from: only what the host logged
+   * after it is asked for. Refused, with an error `resumeRefused` tells, when
+   * the host's log does not go on from where the copy ends.
+   */
+  resume?: ConversationReplay;
+}
+
+const RESUME_REFUSED = "the host's log does not go on from the saved conversation";
+
+/** Whether opening failed only because the saved copy could not be gone on from. */
+export function resumeRefused(error: unknown): boolean {
+  return error instanceof Error && error.message === RESUME_REFUSED;
 }
 
 export async function sessionChat(
@@ -165,6 +179,13 @@ class Session {
     this.#stream = stream;
     this.#blobs = blobs;
     this.#options = options;
+    const resume = options.resume;
+    if (resume) {
+      for (const params of resume.updates)
+        this.#log.push({ jsonrpc: "2.0", method: "session/update", params });
+      this.#received = resume.through;
+      this.#cut = true;
+    }
   }
 
   async open(): Promise<SessionChat> {
@@ -185,8 +206,10 @@ class Session {
         }),
         failed,
       ]);
-      await this.#send({ op: "subscribe", from: 1 });
+      const resume = this.#options.resume;
+      await this.#send({ op: "subscribe", from: resume ? resume.through + 1 : 1 });
       this.#sessionId = await Promise.race([hello, failed]);
+      if (resume) await Promise.race([this.#resumed, failed]);
       return this.#connection(initialized as Initialized);
     } catch (error) {
       this.#close();
@@ -195,6 +218,11 @@ class Session {
   }
 
   #hello: (session: string) => void = () => {};
+  #resume: { resolve(): void; reject(error: Error): void } | undefined;
+  /** Settles once the host has told what follows a saved copy, or that nothing does. */
+  readonly #resumed = new Promise<void>((resolve, reject) => {
+    this.#resume = { resolve, reject };
+  });
   #failed: (error: Error) => void = () => {};
 
   #connection(initialized: Initialized): SessionChat {
@@ -355,8 +383,19 @@ class Session {
         return;
       case "truncated":
         this.#cut = true;
+        if (this.#options.resume) this.#refuse();
         return;
       case "caught_up":
+        if (this.#options.resume && !this.#caughtUp) {
+          if (
+            reply.last < this.#options.resume.through ||
+            this.#sessionId !== this.#options.resume.sessionId
+          ) {
+            this.#refuse();
+            return;
+          }
+          this.#resume?.resolve();
+        }
         this.#caughtUp = true;
         this.#historyChanged();
         for (const ready of this.#progress) ready();
@@ -373,6 +412,12 @@ class Session {
       default:
         return;
     }
+  }
+
+  /** Gives up on going on from the saved copy: what it holds is not followed by what comes. */
+  #refuse(): void {
+    this.#resume?.reject(new Error(RESUME_REFUSED));
+    this.#close();
   }
 
   #entry(message: Message): void {

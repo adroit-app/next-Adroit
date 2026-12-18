@@ -6,7 +6,7 @@ import type {
 } from "@adroit-app/chat-core";
 import { ChatController } from "@adroit-app/chat-core";
 import { assert, describe, expect, it } from "vitest";
-import { type Blobs, type Channel, sessionChat, unanswered } from "./session.ts";
+import { type Blobs, type Channel, resumeRefused, sessionChat, unanswered } from "./session.ts";
 
 /** A session stream whose host's side the test plays. */
 class FakeStream implements Channel {
@@ -1058,4 +1058,99 @@ it("gets initialization before subscribing so a large replay cannot queue it beh
   stream.reply({ op: "caught_up", last: 1 });
   await replayed;
   chat.close();
+});
+
+describe("resuming from a saved copy of the conversation", () => {
+  const said = (text: string): UpdateSessionNotification =>
+    update(0, text).acp.params as UpdateSessionNotification;
+  const saved = { sessionId: "s1", through: 4, stopped: false, updates: [said("old")] };
+
+  async function resumed(stream: FakeStream, copy = saved) {
+    const histories: Array<() => unknown> = [];
+    const chat = sessionChat(stream, undefined, {
+      resume: copy,
+      history: (read) => histories.push(read),
+    });
+    stream.reply(hello);
+    while (!stream.acp().some((m) => m.method === "initialize")) await settle();
+    stream.reply(initialized());
+    return { chat, histories };
+  }
+
+  it("asks only for what came after the copy and tells the chat the copy first", async () => {
+    const stream = new FakeStream();
+    const { chat } = await resumed(stream);
+    while (!stream.sent.some((m) => (m as { op: string }).op === "subscribe")) await settle();
+    stream.reply(update(5, "new"), { op: "caught_up", last: 5 });
+    const connection = await chat;
+    const { client, said: told } = recorder();
+    connection.connect(client);
+    await connection.replayed();
+
+    expect(stream.sent).toContainEqual({ op: "subscribe", from: 5 });
+    expect(told).toEqual(["old", "new"]);
+  });
+
+  it("keeps saving the copy and what came after it together", async () => {
+    const stream = new FakeStream();
+    const { chat, histories } = await resumed(stream);
+    stream.reply(update(5, "new"), { op: "caught_up", last: 5 });
+    await chat;
+
+    const latest = histories.at(-1)?.() as { through: number; updates: unknown[] };
+    expect(latest.through).toBe(5);
+    expect(latest.updates).toHaveLength(2);
+  });
+
+  it("puts a question still open from before the copy to the chat", async () => {
+    const stream = new FakeStream();
+    const { chat } = await resumed(stream);
+    stream.reply(ask(3, "q"), { op: "caught_up", last: 4 });
+    const connection = await chat;
+    const { client, asked } = recorder();
+    connection.connect(client);
+    await connection.replayed();
+
+    expect(asked.map((one) => (one as { title?: string }).title)).toEqual(["q"]);
+  });
+
+  it("does not claim a prompt was never taken, as the log before the copy is not read", async () => {
+    const stream = new FakeStream();
+    const { chat } = await resumed(stream);
+    stream.reply({ op: "caught_up", last: 4 });
+    const connection = await chat;
+
+    await expect(connection.took("k")).rejects.toThrow();
+  });
+
+  it.each([
+    [
+      "the host no longer holds what follows the copy",
+      [{ op: "truncated", first: 9 }, update(9, "x"), { op: "caught_up", last: 9 }],
+    ],
+    ["the host's log is behind the copy", [{ op: "caught_up", last: 2 }]],
+  ])("is refused when %s", async (_, replies) => {
+    const stream = new FakeStream();
+    const { chat } = await resumed(stream);
+    stream.reply(...replies);
+
+    const error = await chat.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(resumeRefused(error)).toBe(true);
+    expect(stream.closed).toBe(true);
+  });
+
+  it("is refused when the copy is of another session", async () => {
+    const stream = new FakeStream();
+    const { chat } = await resumed(stream, { ...saved, sessionId: "other" });
+    stream.reply({ op: "caught_up", last: 4 });
+
+    const error = await chat.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(resumeRefused(error)).toBe(true);
+  });
 });
