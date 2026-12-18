@@ -676,11 +676,11 @@ describe("a session's images", () => {
     ]);
   });
 
-  it("are read one message at a time when a chat is told a logged conversation", async () => {
+  it("are read a few at a time when a chat is told a logged conversation", async () => {
     const stream = new FakeStream();
     const blobs = new FakeBlobs();
     const links = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 12; i++) {
       const { uri } = await blobs.put("image/png", new TextEncoder().encode(`image ${i}`));
       links.push({ type: "resource_link", name: `n${i}.png`, uri, mimeType: "image/png" });
     }
@@ -693,7 +693,16 @@ describe("a session's images", () => {
     while (told.length < links.length) await settle();
 
     // Each read holds a stream of the link, which allows only so many open at once.
-    expect(blobs.mostAtOnce).toBe(1);
+    expect(blobs.mostAtOnce).toBeGreaterThan(1);
+    expect(blobs.mostAtOnce).toBeLessThanOrEqual(4);
+    expect(told).toEqual(
+      links.map((link, i) => ({
+        type: "image",
+        mimeType: "image/png",
+        data: btoa(`image ${i}`),
+        uri: link.uri,
+      })),
+    );
   });
 
   it("hold back nothing the log has before them while they are read", async () => {

@@ -58,6 +58,9 @@ const INITIALIZE = "adroit-initialize";
  */
 const PIECE = 1 << 20;
 
+/** The most images read at once: each read holds one of the link's streams, which are limited. */
+const READS_AT_ONCE = 4;
+
 /**
  * The session's images on its machine: a prompt's are stored there before it
  * is sent, and the prompt links to them, so the log holds no image's bytes.
@@ -124,6 +127,9 @@ class Session {
   readonly #shownUpdates = new WeakMap<UpdateSessionNotification, UpdateSessionNotification>();
   /** The images shown, by the URI the log links them by. */
   readonly #images = new Map<string, Promise<ContentBlock | undefined>>();
+  /** Image reads waiting for one of the few the link may carry at once. */
+  readonly #queued: Array<() => void> = [];
+  #reading = 0;
   /** The updates being told, so they reach the chat in the order the log has them. */
   #telling: Promise<void> = Promise.resolve();
   /** The updates gathered to be told together, while nothing has been chained after them. */
@@ -377,6 +383,7 @@ class Session {
       this.#asked.get(cancelled)?.abort();
       this.#asked.delete(cancelled);
     } else if (message.method === "session/update") {
+      this.#prefetch(message.params as UpdateSessionNotification);
       this.#update(message);
     } else if (message.method === "_acp-adapter/queue/changed") {
       this.#queueChanged(message.params as { prompts?: HeldPrompt[] });
@@ -486,6 +493,13 @@ class Session {
     });
   }
 
+  /** Starts reading the update's images now, so telling it later need not wait on each in turn. */
+  #prefetch(notification: UpdateSessionNotification): void {
+    const content = (notification.update as { content?: unknown }).content;
+    if (content === undefined) return;
+    for (const block of Array.isArray(content) ? content : [content]) void this.#image(block);
+  }
+
   #linksImage(notification: UpdateSessionNotification): boolean {
     const content = (notification.update as { content?: unknown }).content;
     if (content === undefined) return false;
@@ -548,6 +562,12 @@ class Session {
   }
 
   async #fetch(name: string, uri: string): Promise<ContentBlock | undefined> {
+    while (this.#reading >= READS_AT_ONCE) await new Promise<void>((go) => this.#queued.push(go));
+    if (this.#closed) {
+      this.#queued.shift()?.();
+      return undefined;
+    }
+    this.#reading += 1;
     try {
       const { mimeType, bytes } = await (this.#blobs as Blobs).get(name);
       return { type: "image", mimeType, data: toBase64(bytes), uri };
@@ -555,6 +575,9 @@ class Session {
       // Shown as the link it is: the image may have been removed.
       this.#images.delete(uri);
       return undefined;
+    } finally {
+      this.#reading -= 1;
+      this.#queued.shift()?.();
     }
   }
 
