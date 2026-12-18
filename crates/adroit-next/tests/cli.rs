@@ -708,7 +708,7 @@ async fn a_stopped_session_is_listed_as_not_running() {
 
     let mut running = true;
     for _ in 0..250 {
-        let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+        let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
             panic!("expected the list");
         };
         running = sessions[0].running;
@@ -765,7 +765,7 @@ async fn a_session_whose_agent_asks_for_permission_is_listed_as_waiting_until_an
         serde_json::from_slice(&next(&mut stream).await).unwrap()
     };
     let waiting = async || -> bool {
-        let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+        let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
             panic!("expected the list");
         };
         sessions[0].waiting
@@ -888,7 +888,7 @@ async fn a_session_host_runs_from_a_copy_that_outlives_a_restart_while_stale_cop
         .send(serde_json::to_vec(&SessionsRequest::List).unwrap())
         .await
         .unwrap();
-    let SessionsReply::Sessions { sessions } =
+    let SessionsReply::Sessions { sessions, .. } =
         serde_json::from_slice(&next(&mut stream).await).unwrap()
     else {
         panic!("expected the list");
@@ -1249,7 +1249,7 @@ async fn sleep_and_wake(reopen: bool, stop: bool) {
     }
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+            let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
                 panic!("expected sessions");
             };
             assert_eq!(sessions.len(), 1);
@@ -1268,7 +1268,7 @@ async fn sleep_and_wake(reopen: bool, stop: bool) {
             break;
         }
     }
-    let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+    let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
         panic!("expected sessions");
     };
     assert_eq!(
@@ -1281,7 +1281,8 @@ async fn sleep_and_wake(reopen: bool, stop: bool) {
         stream.send(SessionRequest::Stop).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+                let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await
+                else {
                     panic!("expected sessions");
                 };
                 if sessions[0].state == Some(adroit_protocol::sessions::SessionState::Stopped) {
@@ -1338,7 +1339,7 @@ async fn sleep_and_wake(reopen: bool, stop: bool) {
                 break;
             }
         }
-        let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+        let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
             panic!("expected sessions");
         };
         assert_eq!(
@@ -1383,7 +1384,7 @@ async fn sleep_and_wake(reopen: bool, stop: bool) {
             break;
         }
     }
-    let SessionsReply::Sessions { sessions } = ask(SessionsRequest::List).await else {
+    let SessionsReply::Sessions { sessions, .. } = ask(SessionsRequest::List).await else {
         panic!("expected sessions");
     };
     assert_eq!(sessions.len(), 1);

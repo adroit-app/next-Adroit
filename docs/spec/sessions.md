@@ -7,6 +7,10 @@ to old permission requests. A stopped session can be forgotten, after the
 user confirms: it leaves the tree and its log is deleted, while its agent's
 own record stays for a new session to resume.
 
+A workspace stays in the tree once its last session is forgotten, so work can
+start there again, until the user takes it out. It returns when a session
+starts there. Its folder is offered to start in either way, while it exists.
+
 A running session lists the processes its agent started, such as shells
 and servers, and any of them can be asked to end. The agent itself ends
 only with its session, and a process is never stopped for another that

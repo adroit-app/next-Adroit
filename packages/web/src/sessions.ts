@@ -38,6 +38,29 @@ export interface Session {
   released?: boolean;
 }
 
+/** A folder a session worked in, which the machine keeps beyond the session. */
+export interface WorkedFolder {
+  path: string;
+  workspace: string;
+  agent: string;
+  started: number;
+  /** Whether the user took its workspace out of the tree. */
+  hidden?: boolean;
+}
+
+/** `folders` as the sessions that worked there, for what offers sessions' folders. */
+export function workedSessions(
+  folders: readonly WorkedFolder[],
+): Pick<Session, "cwd" | "workspace" | "worktree" | "agent" | "started">[] {
+  return folders.map(({ path, agent, started }) => ({
+    cwd: path,
+    workspace: path,
+    worktree: path,
+    agent,
+    started,
+  }));
+}
+
 /** A session an agent kept, as the machine names it. */
 export interface KeptSession {
   profile_revision?: string;
@@ -49,7 +72,8 @@ export interface KeptSession {
 export type SessionsReply =
   | { op: "options"; cwd: string; options: unknown | null }
   | { op: "native"; id: string; terminal: string | null }
-  | { op: "sessions"; sessions: Session[] }
+  | { op: "sessions"; sessions: Session[]; folders?: WorkedFolder[] }
+  | { op: "folder_hidden"; path: string }
   | { op: "started"; session: Session }
   | { op: "stopped"; id: string }
   | { op: "forgotten"; id: string }
@@ -80,7 +104,7 @@ export interface SessionsWatch {
 /** Watches the machine's sessions on `stream`, telling `seen` each list, newest first. */
 export function watchSessions(
   stream: JsonChannel,
-  seen: (sessions: Session[]) => void,
+  seen: (sessions: Session[], folders: WorkedFolder[]) => void,
   viewer?: string,
 ): SessionsWatch {
   let closed = false;
@@ -96,6 +120,7 @@ export function watchSessions(
             [...reply.sessions].sort(
               (a, b) => b.started - a.started || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
             ),
+            reply.folders ?? [],
           );
       }
     } catch (error) {

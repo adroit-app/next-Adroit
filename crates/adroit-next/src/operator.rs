@@ -261,7 +261,7 @@ pub async fn sessions(state: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or("the server ended the stream with no answer")?;
     match serde_json::from_slice(&reply).map_err(|e| e.to_string())? {
-        SessionsReply::Sessions { sessions } => {
+        SessionsReply::Sessions { sessions, .. } => {
             for session in &sessions {
                 println!("{}", line(session));
             }

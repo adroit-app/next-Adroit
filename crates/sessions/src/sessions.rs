@@ -348,6 +348,12 @@ impl Sessions {
                 Ok(id) => SessionsReply::Forgotten { id },
                 Err(reason) => SessionsReply::Refused { reason },
             },
+            SessionsRequest::HideFolder { path } => match crate::folders::hide(&self.dir, &path) {
+                Ok(()) => SessionsReply::FolderHidden { path },
+                Err(error) => SessionsReply::Refused {
+                    reason: format!("the folder could not be taken out of the tree: {error}"),
+                },
+            },
             SessionsRequest::Stop { id } => match self.end(&id, false).await {
                 Ok(_) => SessionsReply::Stopped { id },
                 Err(reason) => SessionsReply::Refused { reason },
@@ -369,7 +375,11 @@ impl Sessions {
 
     async fn listing(&self, viewer: Option<&str>) -> SessionsReply {
         match self.list_for(viewer).await {
-            Ok(sessions) => SessionsReply::Sessions { sessions },
+            Ok(sessions) => SessionsReply::Sessions {
+                sessions,
+                // Folders that do not read must not hide the sessions.
+                folders: crate::folders::list(&self.dir).unwrap_or_default(),
+            },
             Err(error) => SessionsReply::Refused {
                 reason: format!("the sessions could not be read: {error}"),
             },
@@ -850,6 +860,7 @@ impl Sessions {
             let _ = self.end(&record.id, false).await;
             return Err(format!("the session code could not be kept: {error}").into());
         }
+        self.remember(&record);
         let status = status(&self.socket(&record.id)).await;
         let code =
             crate::codes::lookup(&self.dir, &record.id).map_err(|error| error.to_string())?;
@@ -1380,6 +1391,7 @@ impl Sessions {
             {
                 continue;
             }
+            self.remember(&record);
             self.forget(&record.id);
             removed.push(record.id);
         }
@@ -1421,6 +1433,7 @@ impl Sessions {
         if native::keeps_source(&self.dir, &record.id).map_err(|error| error.to_string())? {
             return Err("its conversation goes on in its agent's own interface".into());
         }
+        self.remember(&record);
         self.forget(&record.id);
         Ok(record.id)
     }
@@ -1456,6 +1469,19 @@ impl Sessions {
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             },
         )
+    }
+
+    /// Keeps the folder `record` worked in to start in again. Kept as it
+    /// starts, as a worktree gone later no longer says whose it was, and as
+    /// it is forgotten, for one started before folders were kept.
+    fn remember(&self, record: &Record) {
+        let scratch = self
+            .groups()
+            .is_some_and(|groups| groups.place(Path::new(&record.cwd)).is_some());
+        if !scratch {
+            // Only an offer is lost, which must not fail what the user asked.
+            let _ = crate::folders::remember(&self.dir, &record.cwd, &record.agent, record.started);
+        }
     }
 
     /// Removes every file of the session `id`, its images too.
@@ -2564,6 +2590,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_outlives_the_last_session_that_worked_in_it() {
+        let (sessions, dir) = sessions(fake_host());
+        let cwd = workspace(&dir);
+        stopped(&sessions, "old", SystemTime::now() - 40 * DAY);
+        let path = sessions.dir.join("old.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["cwd"] = cwd.clone().into();
+        std::fs::write(&path, record.to_string()).unwrap();
+
+        let reply = sessions
+            .answer(SessionsRequest::Forget { id: "old".into() })
+            .await;
+        assert_eq!(reply, SessionsReply::Forgotten { id: "old".into() });
+
+        let SessionsReply::Sessions {
+            sessions: listed,
+            folders,
+        } = sessions.answer(SessionsRequest::List).await
+        else {
+            panic!("no list");
+        };
+        assert_eq!(listed, []);
+        assert_eq!(folders[0].path, cwd);
+        assert!(!folders[0].hidden);
+
+        sessions
+            .answer(SessionsRequest::HideFolder { path: cwd.clone() })
+            .await;
+        let SessionsReply::Sessions { folders, .. } = sessions.answer(SessionsRequest::List).await
+        else {
+            panic!("no list");
+        };
+        assert_eq!(folders[0].path, cwd);
+        assert!(folders[0].hidden);
+    }
+
+    #[tokio::test]
     async fn requests_on_the_stream_are_answered_with_the_same_outcomes() {
         let (sessions, dir) = sessions(fake_host());
         let cwd = workspace(&dir);
@@ -2586,7 +2650,14 @@ mod tests {
         assert_eq!(
             sessions.answer(SessionsRequest::List).await,
             SessionsReply::Sessions {
-                sessions: vec![session]
+                folders: vec![adroit_protocol::sessions::WorkedFolder {
+                    path: session.cwd.clone(),
+                    workspace: session.workspace.clone(),
+                    agent: session.agent.clone(),
+                    started: session.started,
+                    hidden: false,
+                }],
+                sessions: vec![session],
             }
         );
         let refused = sessions

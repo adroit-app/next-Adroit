@@ -103,7 +103,9 @@ import {
   type SessionsReply,
   type SessionsWatch,
   startAgents,
+  type WorkedFolder,
   watchSessions,
+  workedSessions,
 } from "./sessions.ts";
 import { askSettings } from "./settings.ts";
 import {
@@ -210,6 +212,8 @@ interface Place {
   url: string;
   link?: Link;
   sessions: Session[];
+  /** The folders sessions worked in, kept once the sessions are forgotten. */
+  folders: WorkedFolder[];
   /** Whether the machine has listed its sessions since the page opened. */
   listed?: boolean;
   terminals: Terminal[];
@@ -402,7 +406,13 @@ async function main(): Promise<void> {
     addEventListener("pointerdown", () => void Notification.requestPermission(), { once: true });
   const drawTrees = () => {
     for (const place of places.values()) {
-      place.tree.update(place.sessions, shownId(place), place.terminals, shownTerminal(place));
+      place.tree.update(
+        place.sessions,
+        shownId(place),
+        place.terminals,
+        shownTerminal(place),
+        place.folders,
+      );
       tellWaiting(place);
     }
     frame.standing(standing(everySession()));
@@ -766,7 +776,11 @@ async function main(): Promise<void> {
       folders: async () => {
         const offered = await machinePlaces(linked);
         return {
-          paths: [...offered.folders, ...offered.repositories],
+          paths: [
+            ...place.folders.map((one) => one.path),
+            ...offered.folders,
+            ...offered.repositories,
+          ],
           truncated: offered.truncated,
         };
       },
@@ -1046,6 +1060,19 @@ async function main(): Promise<void> {
           opening = { hash, where };
           location.hash = hash;
         },
+        hideFolder(path) {
+          const link = place.link;
+          if (!link) {
+            status.failed("The folder was not removed", `${place.name} is not linked`);
+            return;
+          }
+          void link.ask<SessionsReply>("sessions", { op: "hide_folder", path }).then(
+            (reply) => {
+              if (reply.op === "refused") status.failed("The folder was not removed", reply.reason);
+            },
+            (error: unknown) => status.failed("The folder was not removed", error),
+          );
+        },
         ...(machine.home
           ? {}
           : {
@@ -1076,6 +1103,7 @@ async function main(): Promise<void> {
       drafts: machine.home ? homeName : machine.server,
       url: machine.address,
       sessions: [],
+      folders: [],
       terminals: [],
       tree,
       details,
@@ -1381,7 +1409,8 @@ async function main(): Promise<void> {
     const peerStarts = new PeerStarts();
     const watch = watchSessions(
       made.open("sessions"),
-      (listed) => {
+      (listed, folders) => {
+        place.folders = folders;
         const reveal = peerStarts.observe(
           listed,
           listed.find((session) => session.id === shownId(place))?.code,
@@ -1655,7 +1684,7 @@ async function showDraft(
           link.ask<FileReply>("file", { op: "list", hidden: false }),
         ]);
         return {
-          recent: recentFolders(place.sessions, scratch),
+          recent: recentFolders([...place.sessions, ...workedSessions(place.folders)], scratch),
           home: listed.op === "listed" ? listed.path : null,
         };
       },
@@ -1750,7 +1779,7 @@ function chooseFolderInPage(place: Place, link: Link, from: string): Promise<str
           "file",
           path === null ? { op: "list", hidden } : { op: "list", path, hidden },
         ),
-      sessions: place.sessions,
+      sessions: [...place.sessions, ...workedSessions(place.folders)],
       repositories: async () => {
         return (await offered).repositories;
       },

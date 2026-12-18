@@ -14,7 +14,7 @@ import { relayReview } from "../src/relay-review.ts";
 import type { Proposal } from "../src/relays.ts";
 import type { Policy, PolicyAction } from "../src/requests.ts";
 import { sessionScreen } from "../src/session-screen.ts";
-import type { Session } from "../src/sessions.ts";
+import type { Session, WorkedFolder } from "../src/sessions.ts";
 import type { AskSettings } from "../src/settings-fields.ts";
 import { type SettingsPlace, settingsScreen } from "../src/settings-page.ts";
 import type { AskPairing, Peer } from "../src/settings-pairing.ts";
@@ -48,9 +48,13 @@ function framed(
   stopped = false,
   title?: string,
   extra: Partial<Session> = {},
+  folders: readonly WorkedFolder[] = [],
 ) {
   const frame = shell();
-  const tree = sidebar(() => NOW, "mac-studio");
+  const tree = sidebar(() => NOW, "mac-studio", undefined, undefined, undefined, {
+    at: (hash) => hash,
+    hideFolder() {},
+  });
   frame.sidebar.append(tree.element);
   const sessions = stopped
     ? SESSIONS.map((session) =>
@@ -62,7 +66,7 @@ function framed(
       ? { ...session, ...(title === undefined ? {} : { title, code: "k7f3" }), ...extra }
       : session,
   );
-  tree.update(listed, shown);
+  tree.update(listed, shown, [], undefined, folders);
   machineView(
     frame,
     "mac-studio",
@@ -157,10 +161,12 @@ export const IssueStart: StoryObj = {
   },
 };
 
-/** A start whose agent is signed out. */
+/** A start whose agent is signed out, beside a project whose sessions were all forgotten. */
 export const SignedOutStart: StoryObj = {
   render: () => {
-    const frame = framed(undefined);
+    const frame = framed(undefined, false, undefined, {}, [
+      { path: "/Users/me/src/arto", workspace: "/Users/me/src/arto", agent: "claude", started: 1 },
+    ]);
     draftScreen(frame, {
       focus: false,
       machine: "mac-studio",
@@ -186,6 +192,7 @@ export const SignedOutStart: StoryObj = {
     await waitFor(() => expect(chat.controller).toBeTruthy());
     chat.controller?.send([{ type: "text", text: "Fix the login" }]);
     await waitFor(() => expect(chat.controller?.state.signIn).toBeTruthy());
+    expect(canvasElement.querySelector('[title="Remove from the tree"]')).toBeTruthy();
   },
 };
 

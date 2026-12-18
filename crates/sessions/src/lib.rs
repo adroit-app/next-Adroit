@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod blobs;
 mod codes;
+mod folders;
 pub mod hosts;
 mod labels;
 mod process;
