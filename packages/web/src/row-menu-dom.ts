@@ -64,6 +64,8 @@ export function bindRowMenu(tree: HTMLElement, parts: RowMenuParts, signal?: Abo
         buttons: buttons.map((button) => button.title),
         ...(reveal ? { reveal: reveal.label } : {}),
       };
+      // Read now: a row the tree redraws while the menu is open no longer stands in it.
+      const at = where(row);
       row.focus({ preventScroll: true });
       showContextMenu(
         event.clientX,
@@ -71,7 +73,7 @@ export function bindRowMenu(tree: HTMLElement, parts: RowMenuParts, signal?: Abo
         rowEntries(shape).map((entry) => ({
           label: entry.label,
           apart: entry.apart === true,
-          run: () => choose(tree, where(row), entry, parts),
+          run: () => choose(tree, at, entry, parts),
         })),
       );
     },
