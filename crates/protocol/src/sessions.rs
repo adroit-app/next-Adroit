@@ -220,6 +220,10 @@ pub enum SessionsReply {
         id: String,
         pid: u32,
     },
+    /// The agent opens no session until the user signs in to its account.
+    SignInRequired {
+        reason: String,
+    },
     /// The request was not carried out, and why, in words for the user.
     Refused {
         reason: String,
@@ -398,6 +402,16 @@ mod tests {
         let older: SessionActivity =
             serde_json::from_value(json!({"state": "idle", "completed": 3})).unwrap();
         assert!(!older.background);
+    }
+
+    #[test]
+    fn a_start_that_needs_a_sign_in_is_told_apart_from_one_refused() {
+        round_trip_reply(
+            SessionsReply::SignInRequired {
+                reason: "signed out".into(),
+            },
+            json!({"op": "sign_in_required", "reason": "signed out"}),
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ import { type SettingsPlace, settingsScreen } from "../src/settings-page.ts";
 import type { AskPairing, Peer } from "../src/settings-pairing.ts";
 import { type Shell, shell } from "../src/shell.ts";
 import { sidebar } from "../src/sidebar.ts";
+import { profileSignIn } from "../src/sign-in.ts";
 import { applyTheme, themeChoice } from "../src/theme.ts";
 import { namedTheme } from "../src/themes.ts";
 import type { Tree } from "../src/timeline.ts";
@@ -153,6 +154,38 @@ export const IssueStart: StoryObj = {
     const text = context.canvasElement.querySelector<HTMLTextAreaElement>(".draft-input");
     if (!text?.value.startsWith("Resolve #7: Login token expires early"))
       throw new Error(`the prompt reads ${text?.value}`);
+  },
+};
+
+/** A start whose agent is signed out. */
+export const SignedOutStart: StoryObj = {
+  render: () => {
+    const frame = framed(undefined);
+    draftScreen(frame, {
+      focus: false,
+      machine: "mac-studio",
+      agents: [{ id: "claude", label: "Claude Code" }],
+      cwd: "/Users/me/src/next-Adroit",
+      prompt: "Fix the login",
+      kept: async () => [],
+      choose: async () => null,
+      signIn: (agent) =>
+        profileSignIn(
+          async () => ({ op: "refused", reason: "nothing to sign in to" }),
+          agent,
+          () => {},
+          () => {},
+        ),
+      start: async () => ({ signIn: "Claude Code is not signed in" }),
+    });
+    return frame.element;
+  },
+  play: async ({ canvasElement }) => {
+    const chat = canvasElement.querySelector("adroit-chat");
+    if (!chat) throw new Error("no chat to send from");
+    await waitFor(() => expect(chat.controller).toBeTruthy());
+    chat.controller?.send([{ type: "text", text: "Fix the login" }]);
+    await waitFor(() => expect(chat.controller?.state.signIn).toBeTruthy());
   },
 };
 

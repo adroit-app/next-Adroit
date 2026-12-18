@@ -59,6 +59,7 @@ export type SessionsReply =
   | { op: "kept"; sessions: KeptSession[] }
   | { op: "processes"; id: string; processes: SessionProcess[] }
   | { op: "process_stopped"; id: string; pid: number }
+  | { op: "sign_in_required"; reason: string }
   | { op: "refused"; reason: string };
 
 /** A stream that carries one JSON message per link message; a link's `Stream` is one. */

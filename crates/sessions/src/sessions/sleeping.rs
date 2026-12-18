@@ -289,6 +289,7 @@ impl Sessions {
                 &[],
             )
             .await
+            .map_err(String::from)
         {
             if kept(&self.dir, &record).is_some() {
                 remove(&self.dir, &id, "waking.json").map_err(|e| e.to_string())?;

@@ -124,3 +124,7 @@ The terminal's command names the profile by its id alone; the sign-in reads
 the profile from the settings the machine's server runs with, and keeps its
 terminal input, output and exit status. Session idle and sleep preferences
 do not apply to these account operations.
+
+A conversation whose agent waits for a sign-in offers the same login for that
+agent's profile, and checks its status before going on: an account still
+signed out is said to be so.

@@ -123,6 +123,7 @@ import {
 import { type Shell, shell } from "./shell.ts";
 import { newSessionHref, type OpenWhere, type Sidebar, sidebar } from "./sidebar.ts";
 import { NARROW_QUERY } from "./sides.ts";
+import { profileSignIn, type SignIn, SignInRequired } from "./sign-in.ts";
 import { status } from "./status-line.ts";
 import {
   keepTerminals,
@@ -223,6 +224,9 @@ interface Place {
   terminalWatch?: TerminalsWatch;
   work?: WorkWatch;
 }
+
+/** Signing in, on a machine, to the account of the profile `agent` names. */
+type SignInOn = (place: Place, link: Link, agent: () => string) => SignIn;
 
 /** The fingerprint of the machine that served the page. */
 let home = "";
@@ -592,6 +596,7 @@ async function main(): Promise<void> {
             }),
           (id) => place.relayNotices?.review(id),
           (session) => forgetOn(place, session),
+          signInOn,
           signal,
           preview,
         );
@@ -654,6 +659,7 @@ async function main(): Promise<void> {
             machine: place.server,
             id: session.id,
           }),
+        signInOn,
       );
       if (draft && resuming && resource.id === NEW) {
         resuming = false;
@@ -686,6 +692,16 @@ async function main(): Promise<void> {
     if (focus && location.hash === from)
       location.hash = on(place, `#/terminal/${encodeURIComponent(terminal.id)}`);
   };
+  /** Signing in to the account of the profile `agent` names on `place`. */
+  const signInOn: SignInOn = (place, linked, agent) =>
+    profileSignIn(
+      (request) => askProfiles(linked.open("profiles"), request),
+      agent,
+      (terminal) => {
+        if (place.link === linked) showTerminal(place, terminal, location.hash);
+      },
+      (reason) => status.failed("The sign-in could not be opened", reason),
+    );
   const openTerminal = async (
     place: Place,
     cwd: string | null,
@@ -1580,6 +1596,7 @@ async function showDraft(
   offer: StartOffer | undefined,
   sendInitial: (place: Place, listed: Session[]) => void,
   became: (session: Session) => void,
+  signInOn: SignInOn,
 ): Promise<import("./draft.ts").DraftScreen | undefined> {
   const agents = await link.ask<SessionsReply>("sessions", { op: "agents" });
   if (!current()) return;
@@ -1591,6 +1608,7 @@ async function showDraft(
     worktree: offer?.worktree ?? "",
     from: offer?.from,
     prompt: offer?.prompt,
+    signIn: (agent) => signInOn(place, link, agent),
     prepare: (chat) => {
       offerImagePicker(chat, desktop ? shellHost(desktop) : undefined);
       const theme = chatTheme();
@@ -1678,6 +1696,7 @@ async function showDraft(
         ...(from === undefined ? {} : { from }),
       });
       if (started.op === "refused") return started.reason;
+      if (started.op === "sign_in_required") return { signIn: started.reason };
       if (started.op !== "started") return "The machine answered something else";
       firstPrompts.add(started.session.id, prompt);
       sendInitial(place, [
@@ -1770,6 +1789,7 @@ async function showSession(
   retarget: (session: Session) => void,
   reviewRelay: (id: string) => void,
   forget: (session: Session) => void,
+  signInOn: SignInOn,
   signal: AbortSignal,
   savedPreview?: Preview,
 ): Promise<ContentView | undefined> {
@@ -1872,10 +1892,20 @@ async function showSession(
     signal.addEventListener("abort", first.release, { once: true });
     showFirst(chat, first);
   }
+  const signIn = signInOn(place, link, () => session?.agent ?? "");
+  chat.terminalSignIn = () => signIn.open();
   chat.connection = {
     ...watched.tee(connection),
+    auth: signIn.auth,
     prompt: first ? joinFirst(first, send) : send,
   };
+  // The log may end with a turn that failed for want of a sign-in made since.
+  void connection
+    .replayed()
+    .then(async () => {
+      if (chat.controller?.state.signIn && (await signIn.signedIn())) chat.controller.signedIn();
+    })
+    .catch((error) => console.debug("The session ended before its log was told", error));
   const host = machineHost(link);
   offerSessionPaths(chat, host, session.cwd);
   void offerWindowRequests(chat, {
@@ -1934,6 +1964,7 @@ async function showSession(
       images = offerChatImages(chat, link, next.cwd);
       chat.connection = {
         ...watched.tee(connection),
+        auth: signIn.auth,
         prompt: unsettled.keep(
           place.drafts,
           next.id,
@@ -2016,12 +2047,14 @@ async function showSession(
     forget: () => {
       if (session) forget(session);
     },
+    signIn: () => signIn.open(),
     resume: async (values) => {
       const reply = await link.ask<SessionsReply>("sessions", {
         op: "resume",
         id,
         ...(values.length ? { config_options: values } : {}),
       });
+      if (reply.op === "sign_in_required") throw new SignInRequired(reply.reason);
       if (reply.op === "refused") throw new Error(reply.reason);
       if (reply.op === "started" && current() && focused())
         location.hash = on(place, `#/session/${encodeURIComponent(reply.session.id)}`);

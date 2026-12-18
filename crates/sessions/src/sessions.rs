@@ -25,6 +25,7 @@ use tokio::process::Command;
 
 use adroit_chat::Agent;
 
+use crate::refusal::Refusal;
 use crate::worktrees::Worktrees;
 
 mod native;
@@ -286,13 +287,13 @@ impl Sessions {
                 };
                 match started {
                     Ok(session) => SessionsReply::Started { session },
-                    Err(reason) => SessionsReply::Refused { reason },
+                    Err(refusal) => refusal.into(),
                 }
             }
             SessionsRequest::Resume { id, config_options } => {
                 match self.resume(&id, &config_options).await {
                     Ok(session) => SessionsReply::Started { session },
-                    Err(reason) => SessionsReply::Refused { reason },
+                    Err(refusal) => refusal.into(),
                 }
             }
             SessionsRequest::Agents => match self.configured() {
@@ -562,15 +563,15 @@ impl Sessions {
             meta: startup.meta,
         };
         match worktree {
-            Some(name) => {
-                self.start_in_worktree_selected(cwd, name, from, agent, None, initial)
-                    .await
-            }
+            Some(name) => self
+                .start_in_worktree_selected(cwd, name, from, agent, None, initial)
+                .await
+                .map_err(String::from),
             None if from.is_some() => Err("a base revision needs a new worktree".into()),
-            None => {
-                self.start_named(cwd, agent, None, None, None, initial)
-                    .await
-            }
+            None => self
+                .start_named(cwd, agent, None, None, None, initial)
+                .await
+                .map_err(String::from),
         }
     }
 
@@ -597,9 +598,10 @@ impl Sessions {
             },
         )
         .await
+        .map_err(String::from)
     }
 
-    async fn resume(&self, id: &str, values: &[serde_json::Value]) -> Result<Session, String> {
+    async fn resume(&self, id: &str, values: &[serde_json::Value]) -> Result<Session, Refusal> {
         let resolved = self.resolve(id)?;
         let id = resolved.as_str();
         if crate::relay::socket_for(&self.dir, &format!("session/{id}")).is_none() {
@@ -615,7 +617,7 @@ impl Sessions {
             if !values.is_empty() {
                 return Err("a sleeping session wakes with the settings it had".into());
             }
-            return self.wake(id).await;
+            return Ok(self.wake(id).await?);
         }
         let metadata = std::fs::read(self.dir.join(format!("{id}.host.json")))
             .ok()
@@ -652,7 +654,7 @@ impl Sessions {
         name_source: Option<&str>,
         launch: Option<&Agent>,
         options: Initial<'_>,
-    ) -> Result<Session, String> {
+    ) -> Result<Session, Refusal> {
         if let Some(meta) = options.meta {
             crate::startup::metadata_bytes(meta)?;
         }
@@ -752,7 +754,7 @@ impl Sessions {
                             );
                         }
                         drop(guard);
-                        return self.wake(&record.id).await;
+                        return Ok(self.wake(&record.id).await?);
                     }
                 }
                 native::before_launch(&self.dir, agent, resume)
@@ -846,7 +848,7 @@ impl Sessions {
             Some((profile_identity.as_str(), &hosted)),
         ) {
             let _ = self.end(&record.id, false).await;
-            return Err(format!("the session code could not be kept: {error}"));
+            return Err(format!("the session code could not be kept: {error}").into());
         }
         let status = status(&self.socket(&record.id)).await;
         let code =
@@ -900,6 +902,7 @@ impl Sessions {
             },
         )
         .await
+        .map_err(String::from)
     }
 
     async fn start_in_worktree_selected(
@@ -910,9 +913,9 @@ impl Sessions {
         agent: &str,
         resume: Option<&str>,
         options: Initial<'_>,
-    ) -> Result<Session, String> {
+    ) -> Result<Session, Refusal> {
         if !Path::new(cwd).is_absolute() {
-            return Err(format!("{cwd} is not an absolute path"));
+            return Err(format!("{cwd} is not an absolute path").into());
         }
         let worktree = self.worktrees.create(cwd, name, from).await?;
         let started = self
@@ -983,7 +986,7 @@ impl Sessions {
         resume: Option<&str>,
         checkpoint: Option<(&Path, &str)>,
         options: &[serde_json::Value],
-    ) -> Result<(), String> {
+    ) -> Result<(), Refusal> {
         let file = |ext: &str| self.dir.join(format!("{}.{ext}", record.id));
         let failed = |e: io::Error| format!("the session could not be started: {e}");
         record.host_started = Some(now());
@@ -1068,7 +1071,7 @@ impl Sessions {
                 end_group(pid);
             }
             let _ = child.kill().await;
-            return Err(failed(e));
+            return Err(failed(e).into());
         }
         // A host that ended before reading its startup says why below.
         if let Err(error) = write_startup(&mut child, startup).await
@@ -1078,7 +1081,7 @@ impl Sessions {
                 end_group(pid);
             }
             let _ = child.kill().await;
-            return Err(failed(error));
+            return Err(failed(error).into());
         }
 
         let deadline = tokio::time::Instant::now()
@@ -1101,10 +1104,14 @@ impl Sessions {
                 }
                 let said = std::fs::read_to_string(file("err")).unwrap_or_default();
                 let said = said.trim();
-                return Err(if said.is_empty() {
-                    format!("the session host ended at once ({status})")
-                } else {
-                    format!("the session host ended at once: {said}")
+                return Err(Refusal {
+                    sign_in: status.code()
+                        == Some(adroit_protocol::session::host::SIGN_IN_REQUIRED.into()),
+                    reason: if said.is_empty() {
+                        format!("the session host ended at once ({status})")
+                    } else {
+                        format!("the session host ended at once: {said}")
+                    },
                 });
             }
             if tokio::time::Instant::now() >= deadline {
@@ -2525,6 +2532,35 @@ mod tests {
 
         assert!(refusal.contains("the agent is not installed"), "{refusal}");
         assert_eq!(sessions.list().await.unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_agent_waits_for_a_sign_in_says_so() {
+        let signed_out = vec![
+            "perl".into(),
+            "-e".into(),
+            "print STDERR qq(signed out\\n); exit 77".into(),
+            "--".into(),
+        ];
+        let (sessions, dir) = sessions(signed_out);
+
+        let reply = sessions
+            .answer(SessionsRequest::Start {
+                cwd: workspace(&dir),
+                agent: "claude".into(),
+                resume: None,
+                worktree: None,
+                from: None,
+                config_options: vec![],
+                options_cwd: None,
+                profile_revision: None,
+            })
+            .await;
+
+        let SessionsReply::SignInRequired { reason } = reply else {
+            panic!("{reply:?}");
+        };
+        assert!(reason.contains("signed out"), "{reason}");
     }
 
     #[tokio::test]

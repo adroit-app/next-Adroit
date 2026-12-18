@@ -157,6 +157,12 @@ The window shows the first prompt as sent from the moment it is sent until the
 agent takes it in, while the agent starts and after its conversation opens. One
 the agent refuses stays in the conversation, saying why, to send again.
 
+When an agent needs its account signed in, whether as a session starts, as a
+stopped one is continued or during a turn, the window offers to sign in
+rather than only saying it failed. The sign-in runs in a terminal, as
+[a profile's](profiles.md) does, and the prompt that waited for it can then
+be sent again.
+
 Where a draft starts is chosen under its "Starts in" field: scratch, the
 folders the machine's sessions started in lately, and, once a path is typed,
 the folders inside it. Scratch is offered on its own and never among the
