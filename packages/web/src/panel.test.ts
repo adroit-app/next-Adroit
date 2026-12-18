@@ -61,7 +61,7 @@ describe("panelLayout", () => {
   it("moves previously fixed meters into an older layout's foot without changing its tabs", () => {
     const old = { tabs: [{ title: "Mine", icon: null, components: [place("facts")] }], foot: [] };
     const read = panelLayout(JSON.stringify(old));
-    expect(read.tabs).toEqual(old.tabs);
+    expect(read.tabs).toEqual(old.tabs.map((tab) => ({ id: 0, ...tab })));
     expect(read.foot.map((one) => one.component)).toEqual(["usage", "machine"]);
     expect(panelLayout(panelText({ ...read, foot: [] })).foot).toEqual([]);
   });
@@ -76,11 +76,12 @@ describe("panelLayout", () => {
     const layout: PanelLayout = {
       tabs: [
         {
+          id: 3,
           title: "Work",
           icon: "git-branch",
           components: [place("files"), { component: "changes", beside: true, folded: true }],
         },
-        { title: "Talk", icon: null, components: [] },
+        { id: 1, title: "Talk", icon: null, components: [] },
       ],
       foot: [place("facts"), { component: "processes", beside: true, folded: false }],
     };
@@ -89,14 +90,22 @@ describe("panelLayout", () => {
 
   it("writes only what differs from a component placed plainly", () => {
     const text = panelText({
-      tabs: [{ title: "A", icon: null, components: [place("files")] }],
+      tabs: [{ id: 0, title: "A", icon: null, components: [place("files")] }],
       foot: [],
     });
     expect(JSON.parse(text)).toEqual({
       version: 2,
-      tabs: [{ title: "A", icon: null, components: [{ component: "files" }] }],
+      tabs: [{ id: 0, title: "A", icon: null, components: [{ component: "files" }] }],
       foot: [],
     });
+  });
+
+  it("gives tabs kept without an id, or with another's, the lowest free ones in order", () => {
+    const tab = (id?: unknown) => ({ title: "New tab", icon: null, components: [], id });
+    const read = panelLayout(
+      JSON.stringify({ version: 2, tabs: [tab(), tab(1), tab("x"), tab(1), tab(0)], foot: [] }),
+    );
+    expect(read.tabs.map((one) => one.id)).toEqual([2, 1, 3, 4, 0]);
   });
 
   it("drops components and icons Adroit does not have, a second placing, and beside on a first", () => {
@@ -150,6 +159,7 @@ describe("panelLayout", () => {
       "Extensions",
     ]);
     expect(layout.tabs[0]).toEqual({
+      id: 0,
       title: "Changes",
       icon: "git-commit",
       components: [place("changes")],
@@ -177,25 +187,22 @@ describe("panelLayout", () => {
 });
 
 describe("tabAfter", () => {
-  const tabs = (...names: string[]): PanelLayout => ({
-    tabs: names.map((title) => ({ title, icon: null, components: [] })),
+  const tabs = (...ids: number[]): PanelLayout => ({
+    tabs: ids.map((id) => ({ id, title: "New tab", icon: null, components: [] })),
     foot: [],
   });
 
-  it("stays on the chosen tab when the tabs are moved", () => {
-    expect(tabAfter(tabs("A", "B", "C"), 2, tabs("C", "A", "B"))).toBe(0);
+  it("follows the chosen tab to where it was moved, whatever the tabs are called", () => {
+    expect(tabAfter(tabs(7, 3, 5), 2, tabs(5, 7, 3))).toBe(0);
   });
 
-  it("stays in place when the chosen tab is renamed", () => {
-    expect(tabAfter(tabs("A", "B", "C"), 1, tabs("A", "Z", "C"))).toBe(1);
+  it("follows the chosen tab when one before it is removed", () => {
+    expect(tabAfter(tabs(7, 3, 5), 2, tabs(7, 5))).toBe(1);
   });
 
-  it("stays in place among tabs of the same name", () => {
-    expect(tabAfter(tabs("New tab", "New tab"), 1, tabs("New tab", "New tab"))).toBe(1);
-  });
-
-  it("is the last tab when the chosen one, at the end, is removed", () => {
-    expect(tabAfter(tabs("A", "B", "C"), 2, tabs("A", "B"))).toBe(1);
+  it("is the tab in its place when the chosen one is removed, the last when none is", () => {
+    expect(tabAfter(tabs(7, 3, 5), 1, tabs(7, 5))).toBe(1);
+    expect(tabAfter(tabs(7, 3, 5), 2, tabs(7, 3))).toBe(1);
   });
 });
 
@@ -221,8 +228,8 @@ describe("shownLayout", () => {
   it("keeps a tab that was made empty, as it was made", () => {
     const layout: PanelLayout = {
       tabs: [
-        { title: "Empty", icon: null, components: [] },
-        { title: "Files", icon: "files", components: [place("files")] },
+        { id: 0, title: "Empty", icon: null, components: [] },
+        { id: 1, title: "Files", icon: "files", components: [place("files")] },
       ],
       foot: [],
     };
@@ -233,6 +240,7 @@ describe("shownLayout", () => {
     const layout: PanelLayout = {
       tabs: [
         {
+          id: 0,
           title: "Work",
           icon: null,
           components: [place("requests"), { component: "files", beside: true, folded: false }],
@@ -247,6 +255,8 @@ describe("shownLayout", () => {
 
   it("keeps the first tab, emptied, when the session has nothing any tab holds", () => {
     const shown = shownLayout(defaultLayout(), () => false);
-    expect(shown.tabs).toEqual([{ title: "Overview", icon: "layout-dashboard", components: [] }]);
+    expect(shown.tabs).toEqual([
+      { id: 0, title: "Overview", icon: "layout-dashboard", components: [] },
+    ]);
   });
 });

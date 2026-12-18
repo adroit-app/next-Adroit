@@ -383,25 +383,21 @@ export function sessionScreen(frame: Shell, machine: string, parts: SessionParts
     (component !== "timeline" || parts.timeline !== undefined) &&
     (component !== "correspondence" || parts.correspondence !== undefined);
   let panel: { layout: PanelLayout; details: Details } | undefined;
-  /** Gives up what the panel's views read. */
-  const closePanel = () => {
-    stopDigest?.();
-    stopDigest = undefined;
-    for (const one of overviews.splice(0)) one.hide();
-    for (const one of closing.splice(0)) one.close();
-    pausing.length = 0;
-    work?.close();
-    work = undefined;
-    treeWork?.close();
-    treeWork = undefined;
+  // Kept from one layout to the next, so that what is typed or opened in a
+  // view outlasts a change around it.
+  const views = new Map<PanelComponent, DetailView>();
+  const viewOf = (component: PanelComponent): DetailView => {
+    const view = views.get(component) ?? make(component);
+    views.set(component, view);
+    return view;
   };
   /** Draws the panel in the kept layout, unless it is drawn so already; says whether it drew. */
   const drawPanel = (): boolean => {
     const layout = shownLayout(keptPanel(), has);
     if (panel && panelText(panel.layout) === panelText(layout)) return false;
     const chosen = panel ? tabAfter(panel.layout, panel.details.chosen(), layout) : 0;
-    closePanel();
-    panel = { layout, details: details(layout, make, chosen) };
+    for (const one of views.values()) one.hide();
+    panel = { layout, details: details(layout, viewOf, chosen) };
     frame.details.replaceChildren(panel.details.element);
     return true;
   };
@@ -436,7 +432,11 @@ export function sessionScreen(frame: Shell, machine: string, parts: SessionParts
       parts.chat.removeEventListener("title-change", titled);
       parts.chat.removeEventListener("controller-change", follow);
       unfollow?.();
-      closePanel();
+      stopDigest?.();
+      for (const one of overviews) one.hide();
+      for (const one of closing) one.close();
+      work?.close();
+      treeWork?.close();
       view?.close();
     },
   };

@@ -118,6 +118,7 @@ export function detailPart(
       const said = body.querySelector(".details-list-title")?.textContent ?? "";
       count.textContent = /\((\d+)\)$/.exec(said)?.[1] ?? "";
     };
+    counted();
     if (typeof MutationObserver !== "undefined")
       new MutationObserver(counted).observe(body, {
         childList: true,
