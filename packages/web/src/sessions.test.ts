@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentLabel,
   firstLineName,
+  hasEnded,
   keptChoices,
   openingChanged,
   type Session,
@@ -42,6 +43,13 @@ describe("a conversation continued in a later session", () => {
       "e",
     ]);
   });
+});
+
+it("tells a session ended for good from one running or asleep", () => {
+  expect(hasEnded({ running: false, state: "stopped" })).toBe(true);
+  expect(hasEnded({ running: false, state: "failed" })).toBe(true);
+  expect(hasEnded({ running: false, state: "sleeping" })).toBe(false);
+  expect(hasEnded({ running: true, state: "idle" })).toBe(false);
 });
 
 class FakeStream {

@@ -39,12 +39,6 @@ import { type Device, loadDevice, pairingCode, saveDevice } from "./device.ts";
 import { ConversationWatch } from "./digest.ts";
 import { element } from "./dom.ts";
 import { draftPlace, draftScreen } from "./draft.ts";
-import type { ClipHolder } from "./file-operations.ts";
-import { fileView } from "./file-view.ts";
-import { type FolderImages, folderImages } from "./folder-images.ts";
-import { chooseFolder } from "./folder-dialog.ts";
-import type { FilePlaces, FileReply } from "./folders.ts";
-import { completing, completions, recentFolders } from "./start-folders.ts";
 import {
   DEFAULT,
   type Environment,
@@ -63,8 +57,13 @@ import {
   toldLast,
 } from "./environments.ts";
 import { watchEnvironments } from "./environments-watch.ts";
-import { forgetAsked, forgetSession } from "./forget.ts";
+import type { ClipHolder } from "./file-operations.ts";
+import { fileView } from "./file-view.ts";
 import { firstPromptPreview, showFirst } from "./first-prompt-preview.ts";
+import { chooseFolder } from "./folder-dialog.ts";
+import { type FolderImages, folderImages } from "./folder-images.ts";
+import type { FilePlaces, FileReply } from "./folders.ts";
+import { forgetAsked, forgetSession } from "./forget.ts";
 import { InitialPrompts, joinFirst } from "./initial-prompts.ts";
 import { followKept } from "./kept-follow.ts";
 import { useKeys } from "./kept-keys.ts";
@@ -81,7 +80,6 @@ import {
   renameDialog,
 } from "./machine-add.ts";
 import { machineView } from "./machine-view.ts";
-import { keptMarkdownImages, markdownPolicy } from "./markdown-images.ts";
 import {
   addMachine,
   at,
@@ -93,6 +91,7 @@ import {
   renameMachine,
   routed,
 } from "./machines.ts";
+import { keptMarkdownImages, markdownPolicy } from "./markdown-images.ts";
 import { followMenu } from "./menu.ts";
 import { nativeSession } from "./native-session.ts";
 import { NEOVIM_EVENT, neovimLink } from "./neovim-link.ts";
@@ -107,7 +106,7 @@ import { bindPromptDraft, PromptDrafts } from "./prompt-drafts.ts";
 import { relayReview } from "./relay-review.ts";
 import { noteTerminalInput, relayReply } from "./relays.ts";
 import { requestPolicy } from "./requests.ts";
-import type { EnvironmentChange } from "./row-menu.ts";
+import { type EnvironmentChange, openFolderLabel } from "./row-menu.ts";
 import { bindRowMenu } from "./row-menu-dom.ts";
 import {
   type AskServer,
@@ -124,6 +123,7 @@ import { namePrompts } from "./session-names.ts";
 import { readTarget } from "./session-reading.ts";
 import { type SessionScreen, sessionScreen } from "./session-screen.ts";
 import {
+  hasEnded,
   keptChoices,
   rememberAgentLabels,
   type Session,
@@ -152,8 +152,10 @@ import {
 } from "./settings-window.ts";
 import { type Shell, shell } from "./shell.ts";
 import { newSessionHref, type OpenWhere, type Sidebar, sidebar } from "./sidebar.ts";
+import { sidebarFrame } from "./sidebar-frame.ts";
 import { NARROW_QUERY } from "./sides.ts";
 import { profileSignIn, type SignIn, SignInRequired } from "./sign-in.ts";
+import { completing, completions, recentFolders } from "./start-folders.ts";
 import { status } from "./status-line.ts";
 import {
   keepTerminals,
@@ -1012,7 +1014,8 @@ async function main(): Promise<void> {
     frame.settings.href = on(current(), "#/settings");
     for (const place of places.values()) place.details.shown(place === described);
   };
-  const trees = element("div", { className: "sidebar-machines" });
+  const everyEnvironment = sidebarFrame({ find: () => pick(current()), storage: localStorage });
+  const trees = everyEnvironment.element;
   /** Lists, in place, each machine the browser's list holds that the window does not. */
   const joinListed = () => {
     if (settingsWindow) return;
@@ -1189,7 +1192,6 @@ async function main(): Promise<void> {
       Date.now,
       { name: listed.name },
       (cwd, command, session) => openTerminal(place, cwd, command, undefined, session),
-      () => pick(place),
       () => scratchDraft(place),
       {
         at: (hash) => at(key, home, hash),
@@ -1230,7 +1232,7 @@ async function main(): Promise<void> {
       tree,
       details,
     };
-    tree.element.dataset.machine = key;
+    tree.element.dataset.machine = tree.waiting.dataset.machine = key;
     places.set(key, place);
     // One removed and listed again keeps copies of its conversations again.
     if (id !== DEFAULT) void conversationCache.allowMachine(key);
@@ -1243,7 +1245,6 @@ async function main(): Promise<void> {
     if (selected === place) selected = undefined;
     const shown = hereKey() === place.key;
     places.delete(place.key);
-    place.tree.element.remove();
     place.details.remove();
     void conversationCache.removeMachine(place.key);
     contents.prune((one) => one.machine !== place.key);
@@ -1252,6 +1253,7 @@ async function main(): Promise<void> {
       void route();
     }
   };
+  const listTrees = () => everyEnvironment.list(everyPlace().map((place) => place.tree));
   /** Lists `machine`'s environments as it told them and this browser keeps them. */
   const list = (machine: Held) => {
     const listed = listedHere(localStorage, machine.server, machine.name, machine.told);
@@ -1278,13 +1280,7 @@ async function main(): Promise<void> {
       } else if (!usable && !entered.includes(place)) entered.push(place);
       return place;
     });
-    let above: Element | undefined;
-    for (const { tree } of machine.places) {
-      if (above === undefined) {
-        if (tree.element.parentElement !== trees) trees.append(tree.element);
-      } else if (above.nextElementSibling !== tree.element) above.after(tree.element);
-      above = tree.element;
-    }
+    listTrees();
     for (const place of entered) linkIn(place);
     for (const place of before) if (!machine.places.includes(place)) leave(place);
     showDetails();
@@ -1507,7 +1503,7 @@ async function main(): Promise<void> {
     reveal: (machine) =>
       desktop && machine !== undefined && machineOf(machine) === home
         ? {
-            label: /Mac/.test(navigator.userAgent) ? "Reveal in Finder" : "Show in Folder",
+            label: openFolderLabel(navigator.userAgent),
             show: (path) =>
               void desktop("reveal", { path }).catch((error) =>
                 status.failed("The folder could not be shown", error),
@@ -1569,6 +1565,19 @@ async function main(): Promise<void> {
     },
     zoom: desktop ? zoomBy : undefined,
     draft: () => scratchDraft(current()),
+    draftHere(row) {
+      const place = (row?.machine && places.get(row.machine)) || current();
+      const id = row === undefined ? shownId(place) : row.session;
+      const terminal = row === undefined ? shownTerminal(place) : row.terminal;
+      const session = place.sessions.find((one) => one.id === id);
+      const opened = place.terminals.find((one) => one.id === terminal);
+      const cwd = (session ?? opened)?.scratch
+        ? undefined
+        : (row?.cwd ?? session?.worktree ?? opened?.worktree ?? opened?.cwd);
+      // In no folder, or the scratch folder's empty one, it is a scratch session.
+      if (cwd) location.hash = on(place, newSessionHref(cwd));
+      else scratchDraft(place);
+    },
     resume: (machine) => resumeDraft((machine && places.get(machine)) || current()),
     restart: (what, machine) =>
       restartOn(((machine && places.get(machine)) || current()).machine, what),
@@ -1618,6 +1627,8 @@ async function main(): Promise<void> {
     stop(row) {
       const place = (row?.machine && places.get(row.machine)) || current();
       const id = row === undefined ? shownId(place) : row.session;
+      const session = place.sessions.find((one) => one.id === id);
+      if (session && hasEnded(session)) return forgetOn(place, session);
       const linked = place.link;
       if (id === undefined || !linked) return;
       linked

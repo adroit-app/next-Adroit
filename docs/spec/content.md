@@ -40,8 +40,8 @@ contents. Invalid stored layouts are ignored.
 
 A command picker finds sessions and known work folders by name or path,
 without closing the current views. It can narrow sessions by their state and
-brings those waiting on the user first. A chosen folder can start a session,
-a shell, or a Neovim terminal on its machine.
+brings those waiting on the user first. A chosen folder can start a session
+or a terminal on its machine.
 
 The details panel of a session is laid out on a page of the browser's
 settings, on a picture of the panel: its tabs, each named and with an icon

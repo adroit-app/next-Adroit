@@ -39,6 +39,11 @@ export interface Session {
   released?: boolean;
 }
 
+/** Whether its agent has ended for good, neither running nor sleeping to be woken. */
+export function hasEnded(session: Pick<Session, "running" | "state">): boolean {
+  return !session.running && session.state !== "sleeping";
+}
+
 /** A folder a session worked in, which the machine keeps beyond the session. */
 export interface WorkedFolder {
   path: string;

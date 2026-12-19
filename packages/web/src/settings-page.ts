@@ -13,6 +13,7 @@ import { profilesView } from "./profiles-view.ts";
 import type { AskServer } from "./server.ts";
 import type { Configured, SettingsReply } from "./settings.ts";
 import { appearancePage } from "./settings-appearance.ts";
+import { editorPage } from "./settings-editor.ts";
 import { type AskSettings, extensionFields } from "./settings-fields.ts";
 import { generalPage } from "./settings-general.ts";
 import {
@@ -261,6 +262,7 @@ function page(
   if (place === "appearance") return appearancePage(parts.ask, parts.machine);
   if (place === "window") return windowPage(HERE === "app");
   if (place === "console") return consolePage();
+  if (place === "editor") return [editorPage(localStorage)];
   if (place === "details")
     return [detailsPanelPage({ read: keptPanel, keep: keepPanel, forget: forgetPanel })];
   if (place === "keys") return [keysEditor()];

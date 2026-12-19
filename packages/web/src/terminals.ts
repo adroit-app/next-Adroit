@@ -16,6 +16,8 @@ export interface Terminal {
   /** The code of the conversation it was opened from. */
   session?: string;
   running: boolean;
+  /** The editor it was started to run, by its name, such as `Neovim`. */
+  editor?: string;
   rows: number;
   cols: number;
 }
