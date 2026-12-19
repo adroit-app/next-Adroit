@@ -142,11 +142,8 @@ try {
       expected,
       "a press turns the row though the tree changes before it is let go",
     );
-    assert.equal(
-      await files.count(),
-      expected === "false" ? 0 : 1,
-      "what changed during the press is drawn",
-    );
+    // What changed during the press is drawn once it is over.
+    await files.waitFor({ state: expected === "false" ? "detached" : "attached", timeout: 2000 });
   }
   await workspace.hover();
   await page.mouse.down();
@@ -159,6 +156,47 @@ try {
     "true",
     "a press let go elsewhere turns nothing",
   );
+
+  await redraw("Show files");
+  await files.waitFor({ state: "attached", timeout: 2000 });
+  await workspace.hover();
+  await page.mouse.down();
+  await redraw("Hide files");
+  assert.equal(await files.count(), 1, "nothing is drawn during a press");
+  await page.evaluate(() => dispatchEvent(new Event("blur")));
+  await files.waitFor({ state: "detached", timeout: 2000 });
+  await page.mouse.move(1000, 600);
+  await page.mouse.up();
+
+  const filter = page.getByPlaceholder("Filter");
+  const opened = (one: typeof workspace) => one.getAttribute("aria-expanded");
+  await filter.fill("weather");
+  await workspace.click();
+  assert.equal(await opened(workspace), "false", "a click folds a row while filtering");
+  await workspace.click();
+  assert.equal(await opened(workspace), "true", "a click opens it again while filtering");
+  await workspace.click();
+  await filter.fill("weather-map");
+  assert.equal(await opened(workspace), "true", "another filter shows everything it finds");
+  await workspace.click();
+  await filter.fill("");
+  assert.equal(await opened(workspace), "true", "what is folded while filtering is so then alone");
+
+  await redraw("Show files");
+  const all = async (label: string) => {
+    await page.getByLabel("More for every environment").click();
+    await page.getByText(label, { exact: true }).click();
+  };
+  const closed = page.locator(
+    '.list-rows:not(.sidebar-inbox) > [aria-expanded="false"]:not([data-kind="directory"])',
+  );
+  assert.notEqual(await closed.count(), 0);
+  await all("Unfold all");
+  assert.equal(await closed.count(), 0, "everything in the workspaces is unfolded with them");
+  assert.notEqual(await page.locator('[data-kind="directory"]').count(), 0);
+  await all("Fold all");
+  assert.equal(await opened(workspace), "false", "every workspace folds");
+  assert.equal(await page.locator('[data-kind="group"]').count(), 0);
   console.log("Opening from the tree checks passed");
 } finally {
   await browser.close();
