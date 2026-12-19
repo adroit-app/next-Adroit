@@ -50,6 +50,7 @@ Use `send` for information or questions, and `request` only for work the user wa
 To pass the user's own words to another conversation, give `propose_relay` the user's prompt exactly as the user typed it to you, whole and unchanged, rather than paraphrasing it into `request`. Adroit sends such a quote at once as the user's words; anything else, a paraphrase, a summary, an excerpt or added words, waits until the user approves it in Adroit, and you cannot approve it. \
 Do not relay received user words further until the user writes directly to you.\n\n\
 Use Adroit's terminal tools for probes and helper programs the user should see: `start_terminal`, `terminal_input`, `terminal_screen` and `stop_terminal`. \
+Name each terminal for what it is for, in a few words in the user's language, so the user can tell it from the others. \
 A terminal command is an argv array, not shell syntax. Input pastes text before sending keys; Enter is never implicit. \
 Stop the helper terminals you start once they are no longer needed.\n\n\
 Summarize what was done, what was verified and what remains. Never ask whether to close this session, and never offer to. \
