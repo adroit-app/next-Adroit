@@ -648,7 +648,7 @@ export function draftScreen(frame: Shell, parts: DraftParts): DraftScreen {
       else requestAnimationFrame(() => resume.focus());
     },
     focus,
-    unsent: () => starting > 0 || chat.draft.trim() !== "",
+    unsent: () => starting > 0 || chat.draft.trim() !== "" || chat.attachments.length > 0,
     close() {
       letGo?.();
     },

@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/web-components-vite";
 import { content } from "../src/content.ts";
 import { element } from "../src/dom.ts";
+import { draftScreen } from "../src/draft.ts";
 import { panes, type Resource } from "../src/layout.ts";
 import { bindKeys } from "../src/page-keys.ts";
 import { bindRowMenu } from "../src/row-menu-dom.ts";
@@ -37,12 +38,19 @@ export const FromTheTree: StoryObj = {
           .join(" ");
       },
       async mount(resource, pane) {
+        if (resource.kind === "draft")
+          return draftScreen(pane, {
+            focus: false,
+            machine: "fixture",
+            agents: [{ id: "claude", label: "Claude Code" }],
+            cwd: ROOT,
+            kept: async () => [],
+            choose: async () => null,
+            start: async () => undefined,
+          });
         const input = element("textarea", { ariaLabel: "Fixture input" });
         pane.center.append(input);
-        return {
-          close: () => input.remove(),
-          unsent: () => resource.kind === "draft" && input.value !== "",
-        };
+        return { close: () => input.remove() };
       },
     });
     const tree = sidebar(() => NOW, "fixture", undefined, undefined, undefined, {

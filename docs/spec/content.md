@@ -29,7 +29,7 @@ pane's size.
 A session or terminal opened from the tree takes the place of the focused
 pane's view, whose session or terminal keeps running. A click or Enter opens
 it so; with Shift, or from the row's menu, it opens in a tab of its own. A
-new-session draft holding a prompt not yet sent, or starting its session, is
+new-session draft holding text or images not yet sent, or starting its session, is
 not replaced: the row then opens in a tab of its own too. What is already
 shown is selected either way. What is started from the tree, and what the
 command picker finds, opens in a tab of its own.

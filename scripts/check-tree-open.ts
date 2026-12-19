@@ -15,9 +15,10 @@ try {
     page.locator(`.list-rows:not(.sidebar-inbox) > [data-key="session:${id}"]`);
   const shows = async (expected: string, why: string) =>
     assert.equal(await page.locator(".layout-shown").textContent(), expected, why);
+  const draft = page.locator("adroit-chat");
   const open = async () => {
     await page.goto(`${base}?id=tree-open--from-the-tree&viewMode=story&globals=theme:light`);
-    await page.getByLabel("Fixture input").waitFor();
+    await draft.waitFor();
     await rows.nth(2).waitFor();
   };
   await open();
@@ -54,9 +55,22 @@ try {
   await shows(`${a} *${b}`, "the row's menu opens a tab");
 
   await open();
-  await page.getByLabel("Fixture input").fill("not yet sent");
+  await draft.evaluate((chat: HTMLElementTagNameMap["adroit-chat"]) => {
+    chat.draft = "not yet sent";
+  });
   await row(a).click();
   await shows(`draft *${a}`, "a draft with an unsent prompt is kept");
+
+  await open();
+  await draft.evaluate(async (chat: HTMLElementTagNameMap["adroit-chat"]) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const image = await new Promise<Blob | null>((done) => canvas.toBlob(done));
+    if (image) await chat.attach([image]);
+    if (chat.attachments.length !== 1) throw new Error("the draft took no image");
+  });
+  await row(a).click();
+  await shows(`draft *${a}`, "a draft with only an image attached is kept");
 
   await page.goto(
     `${base}?id=tree-open--sessions-and-terminals&viewMode=story&globals=theme:light`,

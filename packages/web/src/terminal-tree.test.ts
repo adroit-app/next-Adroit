@@ -75,6 +75,32 @@ describe("terminals in the work tree", () => {
       startTerminal: "/repo/fix",
     });
   });
+  it("lists a conversation's terminals under its latest session, whatever is folded", () => {
+    const under = (turned: Set<string>) => {
+      const rows = treeRows(
+        [
+          session({ id: "old", code: "k7f3", started: 1 }),
+          session({ id: "new", code: "k7f3", started: 2, worktree: "/repo/fix", cwd: "/repo/fix" }),
+        ],
+        {
+          machine: "Local",
+          filter: "",
+          terminals: [{ ...terminal, session: "k7f3" }],
+          turned,
+        },
+      );
+      return rows.flatMap((row) =>
+        row.kind === "session" || row.kind === "terminal"
+          ? [row.id]
+          : row.kind === "group" && row.session
+            ? [row.startTerminal]
+            : [],
+      );
+    };
+    expect(under(new Set())).toEqual(["old", "new", "/repo/fix", "term"]);
+    expect(under(new Set(["sessions:/repo"]))).toEqual(["new", "/repo/fix", "term"]);
+    expect(under(new Set(["worktrees:/repo"]))).toEqual(["old"]);
+  });
   it("lists a terminal by its folder once the session it was opened from is gone", () => {
     const rows = treeRows([], {
       machine: "Local",

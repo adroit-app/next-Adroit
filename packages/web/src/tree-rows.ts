@@ -253,7 +253,12 @@ export function treeRows(sessions: readonly Session[], options: TreeOptions): Tr
       );
   };
   // A conversation continued in a new session keeps its code, and its terminals go on under the latest.
-  const told = new Set<string>();
+  const latest = new Map<string, Session>();
+  for (const session of kept) {
+    if (session.code === undefined) continue;
+    const known = latest.get(session.code);
+    if (!known || session.started > known.started) latest.set(session.code, session);
+  }
   const sessionRows = (depth: number, listed: readonly Session[]) => {
     for (const session of listed) {
       rows.push({
@@ -268,8 +273,7 @@ export function treeRows(sessions: readonly Session[], options: TreeOptions): Tr
         started: session.started,
         ...(session.scratch ? {} : { startIn: session.worktree }),
       });
-      if (session.code === undefined || told.has(session.code)) continue;
-      told.add(session.code);
+      if (session.code === undefined || latest.get(session.code)?.id !== session.id) continue;
       terminalGroup(
         depth + 1,
         `session-terminals:${session.code}`,
