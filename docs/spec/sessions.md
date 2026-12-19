@@ -26,8 +26,12 @@ of its host](chat-host.md) say.
 
 A stopped conversation can be continued from the agent's own record, in a
 new running session with the same agent and working folder. The cached
-conversation of the stopped session stays available. Continuing a cached
-conversation uses the agent program and launch settings it started with,
+conversation of the stopped session stays available by its full id. The tree
+and the command picker show the conversation once, as its latest session, and
+the view it was continued from shows that session in its place. Forgetting a
+session also forgets the ended ones its conversation went on from.
+
+Continuing a cached conversation uses the agent program and launch settings it started with,
 even if the machine's named agent configuration has since changed or been
 removed. Older cached sessions without saved launch settings use the
 machine's current agent configuration.

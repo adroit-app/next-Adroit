@@ -1433,16 +1433,36 @@ impl Sessions {
     }
 
     /// Forgets the session `id` as a sweep would, without waiting for it to
-    /// lie idle: only once it has ended.
+    /// lie idle: only once it has ended. Those its conversation went on from
+    /// go with it, as the list would show the last of them in its place.
     async fn forget_ended(&self, id: &str) -> Result<String, String> {
         let resolved = self.resolve(id)?;
-        let (record, status) = self
-            .statuses()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|(record, _)| record.id == resolved)
+        let mut statuses = self.statuses().await.map_err(|error| error.to_string())?;
+        let at = statuses
+            .iter()
+            .position(|(record, _)| record.id == resolved)
             .ok_or_else(|| format!("there is no session {id}"))?;
+        let (record, status) = statuses.swap_remove(at);
+        self.forgettable(&record, status.as_ref())?;
+        let codes = crate::codes::by_session(&self.dir).map_err(|error| error.to_string())?;
+        let code = codes.get(&record.id);
+        for (earlier, status) in &statuses {
+            if code.is_some()
+                && codes.get(&earlier.id) == code
+                && (earlier.started, &earlier.id) < (record.started, &record.id)
+                && self.forgettable(earlier, status.as_ref()).is_ok()
+            {
+                self.remember(earlier);
+                self.forget(&earlier.id);
+            }
+        }
+        self.remember(&record);
+        self.forget(&record.id);
+        Ok(record.id)
+    }
+
+    /// Why the session of `record` cannot be forgotten yet, when it cannot.
+    fn forgettable(&self, record: &Record, status: Option<&HostStatus>) -> Result<(), String> {
         if status.is_some() || !gone(&self.socket(&record.id)) {
             return Err("it still runs; end it first".into());
         }
@@ -1460,15 +1480,13 @@ impl Sessions {
         if host_runs {
             return Err("it is still starting or its host still runs".into());
         }
-        if sleeping::retained(&self.dir, &record).is_some() {
+        if sleeping::retained(&self.dir, record).is_some() {
             return Err("it sleeps, to be woken again; end it first".into());
         }
         if native::keeps_source(&self.dir, &record.id).map_err(|error| error.to_string())? {
             return Err("its conversation goes on in its agent's own interface".into());
         }
-        self.remember(&record);
-        self.forget(&record.id);
-        Ok(record.id)
+        Ok(())
     }
 
     /// Whether every file the session `id` writes as it runs, and its images
@@ -2770,6 +2788,32 @@ mod tests {
             panic!("{reply:?}");
         };
         assert!(reason.contains("signed out"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_continued_conversation_takes_the_sessions_it_went_on_from() {
+        let (sessions, _dir) = sessions(fake_host());
+        let long_ago = SystemTime::now() - 40 * DAY;
+        for (id, from) in [
+            ("a1", None),
+            ("a2", Some("a1")),
+            ("a3", Some("a2")),
+            ("other", None),
+        ] {
+            stopped(&sessions, id, long_ago);
+            crate::codes::assign(&sessions.dir, id, from).unwrap();
+        }
+
+        sessions.forget_ended("a2").await.unwrap();
+
+        let left: Vec<_> = sessions
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|session| session.id)
+            .collect();
+        assert_eq!(left, ["a3", "other"]);
     }
 
     #[tokio::test]

@@ -140,6 +140,29 @@ export function watchSessions(
   };
 }
 
+/**
+ * `sessions` without those that ended and whose conversation goes on in a
+ * later one, which its machine gives the same code.
+ */
+export function withoutContinued<One extends Pick<Session, "id" | "code" | "started" | "running">>(
+  sessions: readonly One[],
+): One[] {
+  const latest = new Map<string, One>();
+  for (const one of sessions) {
+    if (one.code === undefined) continue;
+    const other = latest.get(one.code);
+    if (
+      !other ||
+      one.started > other.started ||
+      (one.started === other.started && one.id > other.id)
+    )
+      latest.set(one.code, one);
+  }
+  return sessions.filter(
+    (one) => one.running || one.code === undefined || latest.get(one.code) === one,
+  );
+}
+
 const labels = new Map<string, string>();
 
 /** Keeps the names a machine's answer to `agents` gives its agents. */

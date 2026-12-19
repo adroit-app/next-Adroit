@@ -69,6 +69,7 @@ import { InitialPrompts, joinFirst } from "./initial-prompts.ts";
 import { followKept } from "./kept-follow.ts";
 import { useKeys } from "./kept-keys.ts";
 import type { Action } from "./keys.ts";
+import { panes, type Resource, resourceKey } from "./layout.ts";
 import { keepLinked } from "./linked.ts";
 import {
   addMachinePrompt,
@@ -131,6 +132,7 @@ import {
   startAgents,
   type WorkedFolder,
   watchSessions,
+  withoutContinued,
   workedSessions,
 } from "./sessions.ts";
 import { askSettings } from "./settings.ts";
@@ -670,6 +672,14 @@ async function main(): Promise<void> {
               machine: place.key,
               id: session.id,
             }),
+          (session) => {
+            const continued: Resource = { kind: "session", machine: place.key, id: session.id };
+            const open = contents.layout.tabs
+              .flatMap((tab) => panes(tab.root))
+              .some((one) => resourceKey(one.resource) === resourceKey(continued));
+            if (!open) contents.become(pane.center, continued);
+            else if (focused()) contents.open(continued);
+          },
           (id) => place.relayNotices?.review(id),
           (session) => forgetOn(place, session),
           signInOn,
@@ -839,7 +849,7 @@ async function main(): Promise<void> {
     const operation = ++pickerOperation;
     picker?.close();
     picker = showPicker({
-      sessions: () => place.sessions,
+      sessions: () => withoutContinued(place.sessions),
       folders: async () => {
         const offered = await machinePlaces(linked);
         return {
@@ -2077,6 +2087,7 @@ async function showSession(
   focused: () => boolean,
   showFile: (path: string) => void,
   retarget: (session: Session) => void,
+  become: (session: Session) => void,
   reviewRelay: (id: string) => void,
   forget: (session: Session) => void,
   signInOn: SignInOn,
@@ -2351,8 +2362,7 @@ async function showSession(
       });
       if (reply.op === "sign_in_required") throw new SignInRequired(reply.reason);
       if (reply.op === "refused") throw new Error(reply.reason);
-      if (reply.op === "started" && current() && focused())
-        location.hash = on(place, `#/session/${encodeURIComponent(reply.session.id)}`);
+      if (reply.op === "started" && current()) become(reply.session);
     },
   });
   preview?.mount(frame.center);
