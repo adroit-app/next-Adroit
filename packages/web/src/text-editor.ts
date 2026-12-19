@@ -78,16 +78,18 @@ export function textEditor(file: EditedFile, changed: () => void = () => {}): Te
   const save = button("Save", () => void saving());
   const keys = keysIn("editor.save", "editor");
   if (keys) save.title = `Save (${shownKey(keys)})`;
+  // What this area holds; another view of the file may have been typed in since.
+  let written = file.text;
   const typed = (text: string) => {
+    written = text;
     file.type(text);
-    draw();
   };
   let area = plainArea(file.text, typed);
   const clash = element(
     "div",
     { className: "text-editor-clash", role: "alert" },
     element("span", {}, "The file was changed on the disk since you opened it."),
-    button("Take the disk's", () => void file.reload().then(taken)),
+    button("Take the disk's", () => void file.reload()),
     button("Keep mine", () => void saving(true)),
   );
   const draw = () => {
@@ -104,15 +106,15 @@ export function textEditor(file: EditedFile, changed: () => void = () => {}): Te
     clash.hidden = at.at !== "changed";
     changed();
   };
-  const taken = () => {
-    area.write(file.text);
+  const follow = file.watch(() => {
+    if (file.text !== written) {
+      written = file.text;
+      area.write(file.text);
+    }
     draw();
-  };
+  });
   const saving = async (overwrite = false) => {
-    const done = file.save(name.value, overwrite);
-    draw();
-    await done;
-    draw();
+    await file.save(name.value, overwrite);
     if (file.path === undefined) name.focus();
     else area.named?.(file.path);
   };
@@ -146,6 +148,7 @@ export function textEditor(file: EditedFile, changed: () => void = () => {}): Te
     focus: () => (file.path === undefined ? name.focus() : area.focus()),
     close() {
       closed = true;
+      follow();
       area.close();
     },
   };

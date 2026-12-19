@@ -79,6 +79,8 @@ export type TreeRow =
       startTerminal?: string | null;
       /** The code of the conversation terminals started there are opened from. */
       session?: string;
+      /** The folder it lists the files of. */
+      root?: string;
     }
   | {
       kind: "terminal";
@@ -90,6 +92,8 @@ export type TreeRow =
       running: boolean;
       /** The editor that runs in it. */
       editor?: string;
+      /** Where the page shows it, when that is not in this environment. */
+      address?: string;
       /** The code of the conversation it was opened from. */
       session?: string;
       /** Listed under its session, rather than with everything in its folder. */
@@ -345,6 +349,7 @@ export function treeRows(sessions: readonly Session[], options: TreeOptions): Tr
           name: terminalName(terminal),
           cwd: terminal.cwd,
           running: terminal.running,
+          ...(terminal.address === undefined ? {} : { address: terminal.address }),
           ...(terminal.editor === undefined ? {} : { editor: terminal.editor }),
           ...(session === undefined ? also(terminal) : { session, nested: true }),
         });
@@ -501,7 +506,7 @@ export function treeRows(sessions: readonly Session[], options: TreeOptions): Tr
     if (options.files === undefined || root === "" || words !== "" || !shows("files")) return;
     const key = `files:${scope}${root}`;
     const opened = turned.get(key) ?? false;
-    rows.push({ kind: "group", depth, key, name: "Files", count: 0, open: opened });
+    rows.push({ kind: "group", depth, key, name: "Files", count: 0, open: opened, root });
     if (!opened) return;
     for (const { note, ...entry } of fileRows(root, openFolders(root, turned), options.files))
       rows.push({

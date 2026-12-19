@@ -4038,7 +4038,7 @@ body.pointer-dragging {
 .text-editor-clash[hidden] {
   display: none;
 }
-.text-editor-clash > span {
+.text-editor-clash > :first-child {
   flex: 1;
 }
 .text-editor-text {

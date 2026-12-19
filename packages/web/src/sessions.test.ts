@@ -208,7 +208,7 @@ describe("the session tree", () => {
     expect(worktreeName("/src/api", "/src/api/.claude/worktrees/oauth")).toBe(
       ".claude/worktrees/oauth",
     );
-    expect(worktreeName("/src/api", "/elsewhere/oauth")).toBe("/elsewhere/oauth");
+    expect(worktreeName("/src/api", "/elsewhere/oauth")).toBe("oauth");
   });
 });
 

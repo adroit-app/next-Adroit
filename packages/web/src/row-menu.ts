@@ -116,6 +116,7 @@ export function rowEntries(row: RowShape): Entry[] {
       return [
         { label: "Open", open: "here" },
         { label: "Open in new tab", open: "tab" },
+        ...acts(row, false),
         ...(row.path ? [{ label: "Copy path", copy: row.path, apart: true as const }] : []),
       ];
     default:

@@ -44,6 +44,16 @@ describe("what a tree row's menu offers", () => {
     ]);
   });
 
+  it("opens a file in another editor where there are several", () => {
+    const acts = [{ label: "Open in Helix", icon: "code" as const }];
+    expect(rowEntries({ kind: "file", name: "cart.ts", path: "/w/cart.ts", acts })).toEqual([
+      { label: "Open", open: "here" },
+      { label: "Open in new tab", open: "tab" },
+      { label: "Open in Helix", act: "Open in Helix", icon: "code" },
+      { label: "Copy path", copy: "/w/cart.ts", apart: true },
+    ]);
+  });
+
   it("folds a folder among the files, and opens it in no tab", () => {
     expect(
       rowEntries({

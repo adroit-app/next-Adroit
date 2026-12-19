@@ -34,6 +34,8 @@ export interface Sidebar {
   hide(hidden: ReadonlySet<Part>): void;
   /** Opens or folds every workspace. */
   fold(open: boolean): void;
+  /** Opens the workspace at the path `workspace`. */
+  unfold(workspace: string): void;
   /** What can be closed in the environment. */
   closable(): Closable;
   /** Draws `sessions`, the one `shown` marked as the one the content shows. */
@@ -95,16 +97,13 @@ export interface SidebarMachine {
   deleteWorktree?(path: string, name: string, closes: Closable): void;
   /** Asks for a folder to add to the tree as a workspace. */
   addWorkspace?(): void;
-  /** Opens the file `path` in the editor, or shows it where it cannot be edited. */
-  openFile?(path: string, where: OpenWhere): void;
+  /** Opens the file `path` in `editor`, or the one the user takes by default, or shows it where it cannot be edited. */
+  openFile?(path: string, where: OpenWhere, editor?: string): void;
+  /** The editors a file may be opened in besides the one it opens in unasked, by id and name. */
+  editors?(): readonly { id: string; name: string }[];
+  /** Takes what the tree now lists: the folders whose files it shows, and the workspaces whose worktrees. */
+  looks?(sight: { folders: string[]; worktrees: string[] }): void;
 }
-
-/** Opens a terminal, from the conversation `session` names when there is one. */
-export type OpenTerminal = (
-  cwd: string | null,
-  command: string[],
-  session?: string,
-) => Promise<void>;
 
 /** Each depth of the tree steps in this far. */
 const STEP = 14;
@@ -117,31 +116,17 @@ export function newSessionHref(cwd?: string): string {
 export function sidebar(
   now: () => number = Date.now,
   heading: Heading = { name: "This computer" },
-  openTerminal?: OpenTerminal,
   draft?: () => void,
   place: SidebarMachine = { at: (hash) => hash },
 ): Sidebar {
   const at = place.at;
   let headed = heading;
   let standing: string | undefined;
-  const error = element("p", { className: "sidebar-error", role: "alert" });
-  error.hidden = true;
   const listError = element("p", { className: "sidebar-error", role: "alert" });
   listError.hidden = true;
-  const open: OpenTerminal | undefined =
-    openTerminal &&
-    (async (cwd, command, session) => {
-      error.hidden = true;
-      try {
-        await openTerminal(cwd, command, session);
-      } catch (reason) {
-        error.textContent = reason instanceof Error ? reason.message : String(reason);
-        error.hidden = false;
-      }
-    });
   const rows = element("nav", { className: "list-rows", ariaLabel: "Sessions" });
   const inbox = element("div", { className: "sidebar-waiting" });
-  const panel = element("div", { className: "sidebar-content" }, error, listError, rows);
+  const panel = element("div", { className: "sidebar-content" }, listError, rows);
   const rowAt = (event: Event) =>
     event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-key]") : null;
   // A press with Shift selects the text up to it, and the click still opens the row.
@@ -186,6 +171,21 @@ export function sidebar(
       hidden,
       ...places,
     });
+  let sight = "";
+  const look = (listed: readonly TreeRow[]) => {
+    if (!place.looks) return;
+    const folders = new Set<string>();
+    const worktrees = new Set<string>();
+    for (const row of listed) {
+      if (row.kind === "group" && row.open && row.root !== undefined) folders.add(row.root);
+      else if (row.kind === "file" && row.directory && row.open) folders.add(row.path);
+      else if (row.kind === "workspace" && row.open && !row.scratch) worktrees.add(row.path);
+    }
+    const next = { folders: [...folders].sort(), worktrees: [...worktrees].sort() };
+    if (JSON.stringify(next) === sight) return;
+    sight = JSON.stringify(next);
+    place.looks(next);
+  };
   const draw = () => {
     const listed = list(words, turned);
     const folded = listed[0]?.kind === "environment" && !listed[0].open;
@@ -197,9 +197,9 @@ export function sidebar(
           (row.kind === "terminal" && row.id === shownTerminal),
         now(),
         turn,
-        open,
       ),
     );
+    look(listed);
     if (!folded && made.length === 1)
       made.push(
         element(
@@ -241,6 +241,7 @@ export function sidebar(
         if (row.kind === "workspace") turned.set(row.key, opened);
       draw();
     },
+    unfold: (workspace) => turn(`workspace:${workspace}`, true),
     closable: () => closable(sessions, terminals),
     error(reason) {
       listError.textContent = reason ?? "";
@@ -291,14 +292,13 @@ function drawRow(
   shown: boolean,
   now: number,
   turn: (key: string, opened: boolean) => void,
-  openTerminal?: OpenTerminal,
 ): HTMLElement {
   if (row.kind === "terminal") {
     const link = element(
       "a",
       {
         className: `list-row terminal${shown ? " shown" : ""}`,
-        href: at(`#/terminal/${encodeURIComponent(row.id)}`),
+        href: row.address ?? at(`#/terminal/${encodeURIComponent(row.id)}`),
         title: [row.editor, row.cwd ?? row.id].filter(Boolean).join(" in "),
       },
       icon(row.editor !== undefined ? "code" : "terminal", 13),
@@ -447,7 +447,7 @@ function drawRow(
       if (row.startTerminal === null) drawn.dataset.terminalChoose = "";
       else if (row.startTerminal !== undefined) drawn.dataset.terminalCwd = row.startTerminal;
       if (row.session !== undefined) drawn.dataset.conversation = row.session;
-      if (openTerminal && row.startTerminal !== undefined) drawn.append(rowMenu());
+      if (row.startTerminal !== undefined) drawn.append(rowMenu());
       break;
     case "worktree":
       drawn.classList.add("dim", "mono");
@@ -486,6 +486,15 @@ function drawRow(
         mark(row.directory ? (row.open ? "folder-open" : "folder") : "file", 14),
         element("span", { className: "list-row-name" }, row.name),
       );
+      if (!row.directory)
+        offerActs(
+          drawn,
+          (place.editors?.() ?? []).map(({ id, name }) => ({
+            label: `Open in ${name}`,
+            icon: "code" as const,
+            run: () => place.openFile?.(row.path, "here", id),
+          })),
+        );
       break;
   }
   return drawn;

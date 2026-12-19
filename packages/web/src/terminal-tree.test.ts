@@ -133,7 +133,7 @@ describe("terminals in the work tree", () => {
       treeRows([], {
         machine: "Local",
         filter,
-        terminals: [{ ...terminal, name: "Watch the tests", program: "cargo" }],
+        terminals: [{ ...terminal, worktree: "/repo", name: "Watch the tests", program: "cargo" }],
       }).flatMap((row) => (row.kind === "terminal" ? [row.name] : []));
     expect(found("watch")).toEqual(["Watch the tests"]);
     expect(found("cargo")).toEqual(["Watch the tests"]);

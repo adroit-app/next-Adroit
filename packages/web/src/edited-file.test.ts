@@ -99,3 +99,23 @@ it("says why it could not be saved, with what was typed kept", async () => {
   expect(file.standing).toEqual({ at: "failed", reason: "not linked" });
   expect([file.text, file.unsaved]).toEqual(["two", true]);
 });
+
+it("tells each view of it what another typed and how a save went", async () => {
+  const file = new EditedFile(
+    { read: async () => "", write: async () => ({ op: "saved" }) },
+    "/w",
+    "/w/a.md",
+    "one",
+  );
+  const seen: [string, string][] = [];
+  const stop = file.watch(() => seen.push([file.text, file.standing.at]));
+  file.type("two");
+  await file.save();
+  stop();
+  file.type("three");
+  expect(seen).toEqual([
+    ["two", "modified"],
+    ["two", "saving"],
+    ["two", "saved"],
+  ]);
+});

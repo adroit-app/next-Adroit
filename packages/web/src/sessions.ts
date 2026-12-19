@@ -48,6 +48,7 @@ export function hasEnded(session: Pick<Session, "running" | "state">): boolean {
 export interface WorkedFolder {
   path: string;
   workspace: string;
+  /** Empty where no session worked yet: the user added it. */
   agent: string;
   started: number;
   /** Whether the user took its workspace out of the tree. */
@@ -80,6 +81,8 @@ export type SessionsReply =
   | { op: "native"; id: string; terminal: string | null }
   | { op: "sessions"; sessions: Session[]; folders?: WorkedFolder[] }
   | { op: "folder_hidden"; path: string }
+  | { op: "folder_added"; path: string }
+  | { op: "worktree_deleted"; path: string }
   | { op: "started"; session: Session }
   | { op: "stopped"; id: string }
   | { op: "forgotten"; id: string; earlier?: string[] }
@@ -232,10 +235,14 @@ export function sessionTree(sessions: readonly Session[]): WorkspaceSessions[] {
   }));
 }
 
-/** How the tree names `worktree` under `workspace`: nothing for the main one. */
+/**
+ * How the tree names `worktree` under `workspace`: by its path within it, or
+ * its folder's name elsewhere; nothing for the main one.
+ */
 export function worktreeName(workspace: string, worktree: string): string {
   if (worktree === workspace) return "";
-  return worktree.startsWith(`${workspace}/`) ? worktree.slice(workspace.length + 1) : worktree;
+  const from = worktree.startsWith(`${workspace}/`) ? workspace.length : worktree.lastIndexOf("/");
+  return worktree.slice(from + 1);
 }
 
 /** An explicit name on the first line of the text the user sends. */

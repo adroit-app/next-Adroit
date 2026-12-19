@@ -25,7 +25,7 @@ export const FromTheTree: StoryObj = {
     const shown = element("output", { className: "layout-shown" });
     const fixture = content(frame, {
       key: "fixture.tree",
-      label: (resource) => (resource.kind === "file" ? resource.path : resource.id),
+      label: (resource) => ("path" in resource ? resource.path : resource.id),
       selected() {},
       changed(layout) {
         shown.textContent = layout.tabs
@@ -33,7 +33,7 @@ export const FromTheTree: StoryObj = {
             (tab) =>
               (tab.id === layout.active ? "*" : "") +
               panes(tab.root)
-                .map((pane) => (pane.resource.kind === "file" ? "" : pane.resource.id))
+                .map((pane) => ("path" in pane.resource ? "" : pane.resource.id))
                 .join("+"),
           )
           .join(" ");
@@ -54,7 +54,7 @@ export const FromTheTree: StoryObj = {
         return { close: () => input.remove() };
       },
     });
-    const tree = sidebar(() => NOW, { name: "fixture" }, undefined, undefined, {
+    const tree = sidebar(() => NOW, { name: "fixture" }, undefined, {
       at: (hash) => hash,
       open: (hash, where) => fixture.open(session(hash.slice("#/session/".length)), where, false),
     });
@@ -74,14 +74,7 @@ export const FromTheTree: StoryObj = {
 export const SessionsAndTerminals: StoryObj = {
   render: () => {
     const frame = shell();
-    const started = element("output", { className: "terminal-started" });
-    const tree = sidebar(
-      () => NOW,
-      { name: "mac-studio" },
-      async (cwd, command, session) => {
-        started.textContent = JSON.stringify({ cwd, command, session });
-      },
-    );
+    const tree = sidebar(() => NOW, { name: "mac-studio" });
     const all = sidebarFrame({});
     all.list([tree]);
     frame.sidebar.append(all.element);
@@ -108,7 +101,6 @@ export const SessionsAndTerminals: StoryObj = {
         terminal("t-hand", "zsh", worktree),
       ],
     );
-    frame.element.append(started);
     return frame.element;
   },
 };

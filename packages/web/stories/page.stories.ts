@@ -52,7 +52,7 @@ function framed(
   folders: readonly WorkedFolder[] = [],
 ) {
   const frame = shell();
-  const tree = sidebar(() => NOW, { name: "mac-studio" }, undefined, undefined, {
+  const tree = sidebar(() => NOW, { name: "mac-studio" }, undefined, {
     at: (hash) => hash,
     hideFolder() {},
   });

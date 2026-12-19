@@ -112,23 +112,17 @@ const PLACES: Places = {
 
 function tree(name: string, log: (text: string) => void) {
   rememberAgentLabels({ op: "agents", agents: ["claude"], labels: { claude: "Claude Code" } });
-  return sidebar(
-    () => NOW,
-    { name },
-    async (cwd, command) => log(`Open ${command[0] ?? "shell"} in ${cwd ?? "a chosen folder"}`),
-    undefined,
-    {
-      at: (hash) => hash,
-      open: (hash) => log(`Show ${hash}`),
-      hideFolder: (path) => log(`Remove ${path}`),
-      closeAll: (folder, closes) =>
-        askDialog(closeAsked(folder, closes), () => log(`Closed ${JSON.stringify(closes)}`)),
-      deleteWorktree: (path, called, closes) =>
-        askDialog(deleteWorktreeAsked(called, closes), () => log(`Delete ${path}`)),
-      addWorkspace: () => log(`Add a workspace to ${name}`),
-      openFile: (path, where) => log(`Edit ${path} ${where === "tab" ? "in a new tab" : "here"}`),
-    },
-  );
+  return sidebar(() => NOW, { name }, undefined, {
+    at: (hash) => hash,
+    open: (hash) => log(`Show ${hash}`),
+    hideFolder: (path) => log(`Remove ${path}`),
+    closeAll: (folder, closes) =>
+      askDialog(closeAsked(folder, closes), () => log(`Closed ${JSON.stringify(closes)}`)),
+    deleteWorktree: (path, called, closes) =>
+      askDialog(deleteWorktreeAsked(called, closes), () => log(`Delete ${path}`)),
+    addWorkspace: () => log(`Add a workspace to ${name}`),
+    openFile: (path, where) => log(`Edit ${path} ${where === "tab" ? "in a new tab" : "here"}`),
+  });
 }
 
 let bound: AbortController | undefined;

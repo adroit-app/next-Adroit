@@ -5,6 +5,7 @@
 import { keptIn } from "./app-shell.ts";
 import { detailsPanelPage } from "./details-panel-page.ts";
 import { element } from "./dom.ts";
+import type { Editor } from "./editors.ts";
 import { icon } from "./icons.ts";
 import { keysEditor } from "./keys-editor.ts";
 import { forgetPanel, keepPanel, keptPanel } from "./panel.ts";
@@ -48,6 +49,8 @@ export interface SettingsParts {
   askServer?: AskServer;
   /** Asks the machine to pair devices, and forget them. */
   askPairing?: AskPairing;
+  /** The editors of the computer the app runs on, where it is the app. */
+  editors?: () => Promise<readonly Editor[]>;
   /** A removed machine or environment was listed again. */
   restored?: () => void;
   /** A settings place as a place on the machine they are of. */
@@ -262,7 +265,7 @@ function page(
   if (place === "appearance") return appearancePage(parts.ask, parts.machine);
   if (place === "window") return windowPage(HERE === "app");
   if (place === "console") return consolePage();
-  if (place === "editor") return [editorPage(localStorage)];
+  if (place === "editor") return [editorPage(localStorage, parts.editors)];
   if (place === "details")
     return [detailsPanelPage({ read: keptPanel, keep: keepPanel, forget: forgetPanel })];
   if (place === "keys") return [keysEditor()];

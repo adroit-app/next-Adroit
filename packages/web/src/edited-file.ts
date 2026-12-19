@@ -26,6 +26,7 @@ export class EditedFile {
   #disk: string | null;
   #text: string;
   #standing: Standing = { at: "saved" };
+  #watchers = new Set<() => void>();
 
   /** The file `path` holding `text`, or a new one to be named within `folder`. */
   constructor(files: TextFiles, folder: string, path?: string, text = "") {
@@ -53,10 +54,21 @@ export class EditedFile {
     return this.#text !== (this.#disk ?? "");
   }
 
+  /** Tells `seen` of each change to it, until the returned function is called. */
+  watch(seen: () => void): () => void {
+    this.#watchers.add(seen);
+    return () => void this.#watchers.delete(seen);
+  }
+
+  #stands(standing: Standing): void {
+    this.#standing = standing;
+    for (const seen of [...this.#watchers]) seen();
+  }
+
   type(text: string): void {
     this.#text = text;
-    if (this.#standing.at === "saving" || this.#standing.at === "changed") return;
-    this.#standing = { at: this.unsaved ? "modified" : "saved" };
+    const kept = this.#standing.at === "saving" || this.#standing.at === "changed";
+    this.#stands(kept ? this.#standing : { at: this.unsaved ? "modified" : "saved" });
   }
 
   /** Saves it, as `name` within its folder when it has none yet; `overwrite` whatever is there. */
@@ -64,27 +76,28 @@ export class EditedFile {
     if (this.#standing.at === "saving") return;
     const path = this.#path ?? (name?.trim() ? `${this.folder}/${name.trim()}` : undefined);
     if (path === undefined) {
-      this.#standing = { at: "failed", reason: "Name the file first" };
+      this.#stands({ at: "failed", reason: "Name the file first" });
       return;
     }
     const text = this.#text;
-    this.#standing = { at: "saving" };
+    this.#stands({ at: "saving" });
     let saved: Saved;
     try {
       saved = await this.#files.write(path, text, overwrite ? undefined : this.#disk);
     } catch (error) {
       saved = { op: "refused", reason: error instanceof Error ? error.message : String(error) };
     }
-    if (saved.op === "refused") this.#standing = { at: "failed", reason: saved.reason };
+    if (saved.op === "refused") this.#stands({ at: "failed", reason: saved.reason });
     else if (saved.op === "changed")
-      this.#standing =
+      this.#stands(
         this.#path === undefined
           ? { at: "failed", reason: "A file of that name is there already" }
-          : { at: "changed" };
+          : { at: "changed" },
+      );
     else {
       this.#path = path;
       this.#disk = text;
-      this.#standing = { at: this.unsaved ? "modified" : "saved" };
+      this.#stands({ at: this.unsaved ? "modified" : "saved" });
     }
   }
 
@@ -95,12 +108,12 @@ export class EditedFile {
       const text = await this.#files.read(this.#path);
       this.#disk = text;
       this.#text = text;
-      this.#standing = { at: "saved" };
+      this.#stands({ at: "saved" });
     } catch (error) {
-      this.#standing = {
+      this.#stands({
         at: "failed",
         reason: error instanceof Error ? error.message : String(error),
-      };
+      });
     }
   }
 }
