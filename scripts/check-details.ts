@@ -188,6 +188,58 @@ try {
     assert.ok(part.empty < 40, `${part.component} must be only as tall as what it lists`);
   assert.ok(room.left > 100, "the room short lists leave must stay under the last of them");
   await page.locator(".details").screenshot({ path: "dist/shots/details-short-lists.png" });
+  await page.goto(`${base}?id=details-layout--several-images&viewMode=story`);
+  const thumbs = page.getByRole("button", { name: /^Show image/ });
+  await thumbs.last().waitFor();
+  const second = await page.locator(".details-list-thumb").last().getAttribute("src");
+  const first = await page.locator(".details-list-thumb").first().getAttribute("src");
+  await thumbs.last().click();
+  const preview = page.getByRole("dialog", { name: "Image" });
+  const seen = preview.locator(".canvas img");
+  await seen.waitFor();
+  assert.equal(await seen.getAttribute("src"), second, "the image clicked must be the one shown");
+  assert.ok(
+    await preview.getByRole("button", { name: "More" }).isVisible(),
+    "the preview must offer what the conversation's own does with an image",
+  );
+  await page.screenshot({ path: "dist/shots/details-image-preview.png" });
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(
+    (src) =>
+      document
+        .querySelector("adroit-image-viewer")
+        ?.shadowRoot?.querySelector(".canvas img")
+        ?.getAttribute("src") === src,
+    first,
+    { timeout: 5000 },
+  );
+  await page.keyboard.press("Escape");
+  await preview.waitFor({ state: "detached" });
+  await thumbs.first().focus();
+  await page.keyboard.press("Enter");
+  await preview.waitFor();
+  await page.mouse.click(5, 5);
+  await preview.waitFor({ state: "detached" });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto(`${base}?id=details-layout--several-images&viewMode=story`);
+    // The details are folded away on a phone until asked for; the preview is what is checked.
+    await page.locator(".details-list-open").first().dispatchEvent("click");
+    const close = preview.getByRole("button", { name: "Close" });
+    await close.waitFor();
+    const edges = await preview.locator("adroit-image-viewer").evaluate((viewer) => ({
+      viewer: viewer.getBoundingClientRect().right,
+      close: viewer.shadowRoot?.querySelector(".close")?.getBoundingClientRect().right ?? Infinity,
+    }));
+    assert.ok(
+      edges.close <= edges.viewer,
+      `the preview's buttons must all be in reach on a phone ${width}px wide`,
+    );
+    await page.screenshot({ path: `dist/shots/details-image-preview-${width}.png` });
+    await close.click();
+    await preview.waitFor({ state: "detached" });
+  }
+  await page.setViewportSize({ width: 1100, height: 2000 });
   await page.goto(`${base}?id=details-layout--mixed-in-pane&viewMode=story`);
   await page.waitForSelector(".content-pane-details .timeline-tree");
   const settings = await page.context().newPage();

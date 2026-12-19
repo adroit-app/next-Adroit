@@ -1,3 +1,4 @@
+import "@adroit-app/chat-ui";
 import type { Meta, StoryObj } from "@storybook/web-components-vite";
 import { content } from "../src/content.ts";
 import type { Digest } from "../src/digest.ts";
@@ -63,6 +64,7 @@ function goal(id: string): Tree {
 function fixture(
   hiddenMeters = false,
   components: PanelComponent[] = ["facts", "timeline", "images"],
+  held: Digest = digest,
 ): HTMLElement {
   const frame = shell();
   frame.element.dataset.detailsFixture = "true";
@@ -90,9 +92,9 @@ function fixture(
     async mount(_resource, pane) {
       const screen = sessionScreen(pane, "fixture", {
         session,
-        chat: element("div"),
+        chat: Object.assign(element("div"), { imageActions: { openWithApp: async () => {} } }),
         conversation: (seen) => {
-          seen(digest);
+          seen(held);
           return () => {};
         },
         timeline: async () => Array.from({ length: 8 }, (_, at) => goal(String(at))),
@@ -133,4 +135,24 @@ export const MixedInPane: StoryObj = { render: () => fixture() };
 export const HiddenMeters: StoryObj = { render: () => fixture(true) };
 export const ShortLists: StoryObj = {
   render: () => fixture(true, ["requests", "relays", "correspondence", "added", "images"]),
+};
+
+const square = (color: string) => {
+  const canvas = element("canvas", { width: 320, height: 200 });
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("no canvas to draw on");
+  context.fillStyle = color;
+  context.fillRect(0, 0, 320, 200);
+  return canvas.toDataURL("image/png").replace("data:image/png;base64,", "");
+};
+export const SeveralImages: StoryObj = {
+  render: () =>
+    fixture(true, ["images"], {
+      ...digest,
+      images: [
+        { id: "first", mimeType: "image/png", data: square("teal") },
+        { id: "unshown", mimeType: "image/svg+xml", data: "" },
+        { id: "second", mimeType: "image/png", data: square("tomato") },
+      ],
+    }),
 };
