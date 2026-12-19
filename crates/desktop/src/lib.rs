@@ -222,11 +222,16 @@ mod tests {
     use super::*;
 
     fn shell(script: &str) -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Not written from here: a child another test forks meanwhile would
+        // hold the file open for writing, and Linux runs no such program.
+        let wrote = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\""])
+            .arg(dir.path().join("shell"))
+            .arg(format!("#!/bin/sh\n{script}\n"))
+            .status()
+            .unwrap();
+        assert!(wrote.success());
         dir
     }
 
