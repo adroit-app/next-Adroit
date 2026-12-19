@@ -230,7 +230,12 @@ interface Place {
 }
 
 /** Signing in, on a machine, to the account of the profile `agent` names. */
-type SignInOn = (place: Place, link: Link, agent: () => string) => SignIn;
+type SignInOn = (
+  place: Place,
+  link: Link,
+  agent: () => string,
+  revision?: () => string | undefined,
+) => SignIn;
 
 /** The fingerprint of the machine that served the page. */
 let home = "";
@@ -703,7 +708,7 @@ async function main(): Promise<void> {
       location.hash = on(place, `#/terminal/${encodeURIComponent(terminal.id)}`);
   };
   /** Signing in to the account of the profile `agent` names on `place`. */
-  const signInOn: SignInOn = (place, linked, agent) =>
+  const signInOn: SignInOn = (place, linked, agent, revision) =>
     profileSignIn(
       (request) => askProfiles(linked.open("profiles"), request),
       agent,
@@ -711,6 +716,7 @@ async function main(): Promise<void> {
         if (place.link === linked) showTerminal(place, terminal, location.hash);
       },
       (reason) => status.failed("The sign-in could not be opened", reason),
+      revision,
     );
   const openTerminal = async (
     place: Place,
@@ -1921,7 +1927,12 @@ async function showSession(
     signal.addEventListener("abort", first.release, { once: true });
     showFirst(chat, first);
   }
-  const signIn = signInOn(place, link, () => session?.agent ?? "");
+  const signIn = signInOn(
+    place,
+    link,
+    () => session?.agent ?? "",
+    () => session?.profile_revision,
+  );
   chat.terminalSignIn = () => signIn.open();
   chat.connection = {
     ...watched.tee(connection),

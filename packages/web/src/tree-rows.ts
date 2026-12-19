@@ -319,7 +319,10 @@ export function treeRows(sessions: readonly Session[], options: TreeOptions): Tr
   }
   const occupied = new Set([
     ...sessions.filter((one) => !one.scratch).map((one) => one.workspace),
-    ...(options.terminals ?? []).filter((one) => !one.scratch).map((one) => one.workspace),
+    // One opened from a conversation is listed under it, wherever it works.
+    ...(options.terminals ?? [])
+      .filter((one) => !one.scratch && !(one.session !== undefined && codes.has(one.session)))
+      .map((one) => one.workspace),
   ]);
   const left = new Set(
     (options.folders ?? [])

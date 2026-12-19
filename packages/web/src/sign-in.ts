@@ -24,13 +24,16 @@ export interface SignIn {
 
 /**
  * Signing in to the account of the profile `agent` names when it is asked:
- * `shown` is given the terminal it runs in, and `failed` why none opened.
+ * `shown` is given the terminal it runs in, and `failed` why none opened. A
+ * session that runs with `revision` of the profile is not signed in to with
+ * another, which may name another account.
  */
 export function profileSignIn(
   ask: AskProfiles,
   agent: () => string,
   shown: (terminal: Terminal) => void,
   failed: (reason: unknown) => void,
+  revision: () => string | undefined = () => undefined,
 ): SignIn {
   const profile = async (): Promise<MachineProfile> => {
     const reply = await ask({ op: "list" });
@@ -38,6 +41,10 @@ export function profileSignIn(
     const found =
       reply.op === "listed" ? reply.catalog.profiles.find((one) => one.id === agent()) : undefined;
     if (!found) throw new Error(`The machine has no profile ${agent()} to sign in`);
+    if ((revision() ?? found.revision) !== found.revision)
+      throw new Error(
+        `The profile ${agent()} changed since this session started; start a new session to use it`,
+      );
     return found;
   };
   const status = async (): Promise<unknown> => {

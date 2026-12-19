@@ -627,7 +627,7 @@ impl Sessions {
             if !values.is_empty() {
                 return Err("a sleeping session wakes with the settings it had".into());
             }
-            return Ok(self.wake(id).await?);
+            return self.wake_or_refuse(id).await;
         }
         let metadata = std::fs::read(self.dir.join(format!("{id}.host.json")))
             .ok()
@@ -764,7 +764,7 @@ impl Sessions {
                             );
                         }
                         drop(guard);
-                        return Ok(self.wake(&record.id).await?);
+                        return self.wake_or_refuse(&record.id).await;
                     }
                 }
                 native::before_launch(&self.dir, agent, resume)
@@ -1595,6 +1595,10 @@ fn session(
         workspace: place.workspace.display().to_string(),
         worktree: place.worktree.display().to_string(),
         cwd: record.cwd,
+        profile_revision: record
+            .launch
+            .as_ref()
+            .map(|launch| crate::profiles::revision(&record.agent, launch)),
         agent: record.agent,
         started: record.started,
         running: status.is_some(),
@@ -3183,6 +3187,55 @@ mod tests {
             "a refused continue must leave the session asleep"
         );
     }
+    #[tokio::test]
+    async fn continuing_a_sleeping_session_whose_account_signed_out_asks_for_a_sign_in() {
+        let (mut sessions, dir) = sessions(fake_host());
+        let old = sessions
+            .start(&workspace(&dir), "claude", None)
+            .await
+            .unwrap();
+        parked(&sessions, &old).await;
+        let signed_out = [
+            "perl",
+            "-e",
+            "print STDERR qq(signed out\\n); exit 77",
+            "--",
+        ];
+        sessions.host = signed_out.map(String::from).into();
+
+        let answer = sessions
+            .answer(SessionsRequest::Resume {
+                id: old.id.clone(),
+                config_options: vec![],
+            })
+            .await;
+
+        let asleep = sessions.is_sleeping(&old.id);
+        let _ = sessions.end(&old.id, false).await;
+        assert!(
+            matches!(&answer, SessionsReply::SignInRequired { reason } if reason.contains("signed out")),
+            "{answer:?}"
+        );
+        assert!(asleep, "it can be continued once signed in");
+    }
+
+    #[tokio::test]
+    async fn a_session_names_the_revision_of_the_profile_it_started_with() {
+        let (mut sessions, dir) = sessions(fake_host());
+        let started_with = crate::profiles::revision("claude", &sessions.agents["claude"]);
+        let old = sessions
+            .start(&workspace(&dir), "claude", None)
+            .await
+            .unwrap();
+        let edited = serde_json::json!({"id": "claude", "kind": "acp", "command": ["another"]});
+        sessions.agents.insert("claude".into(), agent(edited));
+
+        let listed = sessions.list().await.unwrap();
+        sessions.end(&old.id, false).await.unwrap();
+
+        assert_eq!(listed[0].profile_revision.as_ref(), Some(&started_with));
+    }
+
     #[tokio::test]
     async fn a_worktree_that_moved_since_its_options_were_read_is_taken_back_without_starting() {
         let (mut sessions, dir) = sessions(fake_host());

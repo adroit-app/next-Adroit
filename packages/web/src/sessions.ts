@@ -31,6 +31,8 @@ export interface Session {
   /** The worktree of the workspace it works in. */
   worktree: string;
   agent: string;
+  /** The revision of the agent's profile the session runs with. */
+  profile_revision?: string;
   started: number;
   running: boolean;
   waiting: boolean;

@@ -73,6 +73,28 @@ describe("signing in from a conversation", () => {
     expect(await after("unknown").signedIn()).toBe(false);
   });
 
+  it("signs a session in to no other account than it runs with", async () => {
+    const { ask, asked } = machine({
+      login: { op: "login", terminal },
+      status: { op: "status", profile: "work", status: "signedIn" },
+    });
+    const running = (revision: string) =>
+      profileSignIn(
+        ask,
+        () => "work",
+        () => {},
+        () => {},
+        () => revision,
+      );
+
+    await expect(running("r0").open()).rejects.toThrow("changed since this session started");
+    await expect(running("r0").auth.authenticate("terminal")).rejects.toThrow("changed");
+    expect(await running("r0").signedIn()).toBe(false);
+    expect(asked.every((request) => request.op === "list")).toBe(true);
+
+    expect(await running("r1").signedIn()).toBe(true);
+  });
+
   it("goes on for an agent whose sign-in the machine cannot read, as only trying tells", async () => {
     const signIn = profileSignIn(
       machine({}).ask,

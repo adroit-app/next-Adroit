@@ -344,6 +344,10 @@ pub struct Session {
     pub worktree: String,
     /// The name of the agent it runs, as the machine's settings give it.
     pub agent: String,
+    /// The revision of the agent's profile it runs with, which the profile
+    /// may have moved on from since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_revision: Option<String>,
     /// When it started, in milliseconds since the Unix epoch.
     pub started: u64,
     /// Whether its session host is running, so its stream can be opened.
@@ -387,6 +391,7 @@ mod tests {
         (
             Session {
                 reveal_from: None,
+                profile_revision: None,
                 scratch: None,
                 id: "s1".into(),
                 title: None,

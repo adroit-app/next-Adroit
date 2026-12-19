@@ -89,12 +89,19 @@ pub(crate) fn hide(dir: &Path, workspace: &str) -> io::Result<()> {
     })
 }
 
-/// The folders to offer. One that is gone stays kept, as a disk that is not
-/// mounted now may be again.
+/// The folders to offer. One that is gone stands for its workspace while that
+/// is there, and stays kept, as a disk that is not mounted now may be again.
 pub(crate) fn list(dir: &Path) -> io::Result<Vec<WorkedFolder>> {
-    let mut folders = read(dir)?;
-    folders.retain(|folder| Path::new(&folder.path).is_dir());
-    Ok(folders)
+    let mut offered: Vec<WorkedFolder> = Vec::new();
+    for mut folder in read(dir)? {
+        if !Path::new(&folder.path).is_dir() {
+            folder.path = folder.workspace.clone();
+        }
+        if Path::new(&folder.path).is_dir() && offered.iter().all(|one| one.path != folder.path) {
+            offered.push(folder);
+        }
+    }
+    Ok(offered)
 }
 
 #[cfg(test)]
@@ -195,15 +202,30 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_gone_is_not_offered_until_it_is_back() {
+    fn a_folder_that_is_gone_stands_for_its_workspace_until_it_is_back() {
         let machine = machine();
         remember(&machine.kept, &machine.at("api"), "claude", 1).unwrap();
 
         std::fs::remove_dir(machine.at("api")).unwrap();
-        assert!(machine.paths().is_empty());
+        assert_eq!(machine.paths(), [machine.repo()]);
+        remember(&machine.kept, &machine.repo(), "claude", 2).unwrap();
+        assert_eq!(machine.paths(), [machine.repo()]);
 
         std::fs::create_dir(machine.at("api")).unwrap();
-        assert_eq!(machine.paths(), [machine.at("api")]);
+        assert_eq!(machine.paths(), [machine.repo(), machine.at("api")]);
+    }
+
+    #[test]
+    fn a_workspace_that_is_gone_is_not_offered_until_it_is_back() {
+        let machine = machine();
+        remember(&machine.kept, &machine.repo(), "claude", 1).unwrap();
+        let elsewhere = machine.kept.with_file_name("elsewhere");
+
+        std::fs::rename(&machine.repo, &elsewhere).unwrap();
+        assert!(machine.paths().is_empty());
+
+        std::fs::rename(&elsewhere, &machine.repo).unwrap();
+        assert_eq!(machine.paths(), [machine.repo()]);
     }
 
     #[test]
