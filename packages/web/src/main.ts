@@ -100,7 +100,6 @@ import { bindKeys } from "./page-keys.ts";
 import { addressScreen, pairScreen } from "./pair-screen.ts";
 import { pairWhenAccepted } from "./pairing-attempt.ts";
 import { pairingNotices } from "./pairing-notices.ts";
-import { PeerStarts } from "./peer-starts.ts";
 import { showPicker } from "./picker-dialog.ts";
 import { askProfiles } from "./profiles.ts";
 import { bindPromptDraft, PromptDrafts } from "./prompt-drafts.ts";
@@ -1672,19 +1671,10 @@ async function main(): Promise<void> {
     frame.element.insertBefore(place.relayNotices.element, frame.element.children[1] ?? null);
     void made.ask<SessionsReply>("sessions", { op: "agents" }).then(rememberAgentLabels, () => {});
     place.watch?.close();
-    const peerStarts = new PeerStarts();
     const watch = watchSessions(
       made.open("sessions"),
       (listed, folders) => {
         place.folders = folders;
-        const reveal = peerStarts.observe(
-          listed,
-          listed.find((session) => session.id === shownId(place))?.code,
-          document.visibilityState === "visible" &&
-            document.hasFocus() &&
-            frame.contentVisible() &&
-            !document.querySelector("dialog[open]"),
-        );
         place.listed = true;
         // Positions are let go only once every machine has said what it keeps,
         // so one listing first does not drop another's.
@@ -1719,7 +1709,6 @@ async function main(): Promise<void> {
         });
         contents.refresh();
         markShownRead();
-        for (const id of reveal) contents.open({ kind: "session", machine: place.key, id });
       },
       viewer,
     );

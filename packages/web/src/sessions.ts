@@ -6,7 +6,6 @@ import type { ScratchPlace } from "./folders.ts";
 import type { SessionProcess } from "./processes.ts";
 
 export interface Session {
-  reveal_from?: string;
   scratch?: ScratchPlace;
   id: string;
   title?: string;

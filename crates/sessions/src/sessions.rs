@@ -1684,7 +1684,6 @@ fn session(
         SessionState::Stopped
     };
     Session {
-        reveal_from: None,
         scratch: grouping.and_then(|grouping| grouping.place(Path::new(&record.cwd))),
         title: crate::labels::title(dir, &record.id),
         code,
