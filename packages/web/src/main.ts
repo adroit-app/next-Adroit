@@ -137,6 +137,7 @@ import { readTarget } from "./session-reading.ts";
 import { type SessionScreen, sessionScreen } from "./session-screen.ts";
 import {
   hasEnded,
+  keepSessions,
   keptChoices,
   rememberAgentLabels,
   type Session,
@@ -144,7 +145,6 @@ import {
   type SessionsWatch,
   startAgents,
   type WorkedFolder,
-  watchSessions,
   withoutContinued,
   workedSessions,
 } from "./sessions.ts";
@@ -2039,8 +2039,13 @@ async function main(): Promise<void> {
     frame.element.insertBefore(place.relayNotices.element, frame.element.children[1] ?? null);
     void made.ask<SessionsReply>("sessions", { op: "agents" }).then(rememberAgentLabels, () => {});
     place.watch?.close();
-    const watch = watchSessions(
-      made.open("sessions"),
+    const issues: { sessions?: string; terminals?: string } = {};
+    const issue = (list: keyof typeof issues) => (reason?: string) => {
+      issues[list] = reason;
+      place.tree.error(issues.sessions ?? issues.terminals);
+    };
+    place.watch = keepSessions(
+      () => made.open("sessions"),
       (listed, folders) => {
         place.folders = folders;
         place.listed = true;
@@ -2078,9 +2083,9 @@ async function main(): Promise<void> {
         contents.refresh();
         markShownRead();
       },
+      issue("sessions"),
       viewer,
     );
-    place.watch = watch;
     place.terminalWatch?.close();
     place.tree.error();
     place.terminalWatch = keepTerminals(
@@ -2095,7 +2100,7 @@ async function main(): Promise<void> {
         });
         contents.refresh();
       },
-      (reason) => place.tree.error(reason),
+      issue("terminals"),
     );
     place.work?.close();
     place.details.update([]);
@@ -2127,11 +2132,6 @@ async function main(): Promise<void> {
         );
     }
     carrying?.again();
-    void watch.ended.then((reason) => {
-      if (reason === null || place.watch !== watch) return;
-      if (current() === place && settingsPlace(here().hash) === undefined) failed(frame, reason);
-      else place.tree.error(reason);
-    });
     contents.remount(place.key);
     if (current() === place) void route(true);
   };
