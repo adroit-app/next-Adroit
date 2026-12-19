@@ -3,6 +3,7 @@
 // it is done, each in a dialog over the page.
 
 import { generateCode, pair } from "@next-adroit/link";
+import { answerByKeys } from "./answer-keys.ts";
 import { element } from "./dom.ts";
 import { addable, idFor } from "./environments.ts";
 import { icon } from "./icons.ts";
@@ -258,6 +259,11 @@ export function askDialog(asked: Asked, done: () => void): void {
     element("p", { className: "view-body" }, asked.body),
     element("div", { className: "view-buttons" }, go, cancel),
   );
+  // A press on the dialog's words takes the focus out of it, so its keys are
+  // heard on the document.
+  const asking = new AbortController();
+  shown.addEventListener("close", () => asking.abort());
+  answerByKeys(document, go, cancel, asking.signal);
   cancel.addEventListener("click", () => shown.close());
   go.addEventListener("click", () => {
     shown.close();

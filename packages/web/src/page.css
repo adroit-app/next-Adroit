@@ -2192,6 +2192,11 @@ kbd {
   display: inline-block;
 }
 
+/* The key that clicks a confirmation's button, named on it. */
+.answer-key {
+  margin-inline-start: 6px;
+}
+
 /* The foot of the page, as Adroit's: where the keys are, and what they do there. */
 .footer {
   height: 30px;
