@@ -75,7 +75,7 @@ const TERMINALS: Terminal[] = [
   terminal("t2", APP, { title: "npm run dev", worktree: TREE }),
   terminal("t3", MAP),
   terminal("e1", APP, { title: "cart.ts", editor: "Helix", worktree: TREE }),
-  terminal("e3", `${SRC}/recipe-box`, { title: "notes.md", editor: "Adroit" }),
+  terminal("e3", `${SRC}/recipe-box`, { title: "notes.md", editor: "Monaco" }),
   terminal("e2", MAP, { title: "tiles.sql", editor: "Emacs" }),
   terminal("t4", MAP, { title: "npm start" }),
 ];

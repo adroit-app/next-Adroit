@@ -43,6 +43,16 @@ try {
   );
   await page.waitForSelector('[data-file-create-checked="true"]');
 
+  await page.goto(`${base}?id=page--settings-keys&viewMode=story&globals=theme:light`);
+  const reset = page.getByRole("button", { name: "Reset all…" });
+  const resetting = page.getByRole("alertdialog");
+  for (const key of ["Escape", "r"]) {
+    await reset.click();
+    await resetting.waitFor();
+    await page.keyboard.press(key);
+    await resetting.waitFor({ state: "detached" });
+  }
+
   console.log("Answering by key checks passed");
 } finally {
   await browser.close();

@@ -89,6 +89,7 @@ details-check: playwright-pin storybook-build
     bun scripts/check-focus.ts
     bun scripts/check-tree-open.ts
     bun scripts/check-answer-keys.ts
+    bun scripts/check-settings-editor.ts
     bun scripts/check-mobile.ts
     bun scripts/check-mobile-workflows.ts
     bun scripts/check-cache.ts
