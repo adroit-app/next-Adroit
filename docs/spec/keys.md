@@ -54,5 +54,6 @@ The keys that stop a session, pressed on one already stopped, offer to forget
 it, which the user confirms. Holding them down only stops it.
 
 A row of the tree has a context menu offering what its keys and its own
-buttons do there, and copying its name or its folder's path. The menu is
-moved through with the arrow keys and closed with Escape.
+buttons do there, and copying its name or its path. A machine's, a workspace's
+and a worktree's is behind a button on the row too. The menu names the keys
+that do the same, is moved through with the arrow keys and closed with Escape.

@@ -24,6 +24,7 @@ use tokio::net::UnixStream;
 use tokio::process::Command;
 
 use adroit_chat::Agent;
+use adroit_files::normalize;
 
 use crate::refusal::Refusal;
 use crate::worktrees::Worktrees;
@@ -355,6 +356,14 @@ impl Sessions {
                 Err(error) => SessionsReply::Refused {
                     reason: format!("the folder could not be taken out of the tree: {error}"),
                 },
+            },
+            SessionsRequest::AddFolder { path } => match self.add_folder(&path) {
+                Ok(path) => SessionsReply::FolderAdded { path },
+                Err(reason) => SessionsReply::Refused { reason },
+            },
+            SessionsRequest::DeleteWorktree { path } => match self.delete_worktree(&path).await {
+                Ok(()) => SessionsReply::WorktreeDeleted { path },
+                Err(reason) => SessionsReply::Refused { reason },
             },
             SessionsRequest::Stop { id } => match self.end(&id, false).await {
                 Ok(_) => SessionsReply::Stopped { id },
@@ -1430,6 +1439,32 @@ impl Sessions {
         }
         removed.sort();
         Ok(removed)
+    }
+
+    fn add_folder(&self, path: &str) -> Result<String, String> {
+        let folder = Path::new(path);
+        if !folder.is_absolute() {
+            return Err(format!("{path} is not an absolute path"));
+        }
+        if !folder.is_dir() {
+            return Err(format!("{path} is not a folder on this machine"));
+        }
+        crate::folders::add(&self.dir, &normalize(folder), now())
+            .map_err(|error| format!("the folder could not be put in the tree: {error}"))
+    }
+
+    async fn delete_worktree(&self, path: &str) -> Result<(), String> {
+        if !Path::new(path).is_absolute() {
+            return Err(format!("{path} is not an absolute path"));
+        }
+        let listed = self.list().await.map_err(|error| error.to_string())?;
+        if listed
+            .iter()
+            .any(|session| session.running && Path::new(&session.cwd).starts_with(path))
+        {
+            return Err("a session still runs in it; stop it first".into());
+        }
+        self.worktrees.delete(path).await
     }
 
     /// Forgets the session `id` as a sweep would, without waiting for it to
@@ -2865,6 +2900,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_worktree_is_deleted_only_once_no_session_runs_in_it() {
+        let (mut sessions, dir) = sessions(fake_host());
+        let made = Arc::new(Made::default());
+        sessions.worktrees = made.clone();
+        let cwd = workspace(&dir);
+        let SessionsReply::Started { session } = sessions
+            .answer(SessionsRequest::Start {
+                options_cwd: None,
+                profile_revision: None,
+                config_options: Vec::new(),
+                cwd: cwd.clone(),
+                agent: "claude".into(),
+                resume: None,
+                worktree: None,
+                from: None,
+            })
+            .await
+        else {
+            panic!("not started");
+        };
+        let delete = || sessions.answer(SessionsRequest::DeleteWorktree { path: cwd.clone() });
+
+        assert!(matches!(delete().await, SessionsReply::Refused { .. }));
+        assert!(made.deleted.lock().unwrap().is_empty());
+
+        sessions
+            .answer(SessionsRequest::Stop { id: session.id })
+            .await;
+        assert_eq!(
+            delete().await,
+            SessionsReply::WorktreeDeleted { path: cwd.clone() }
+        );
+        assert_eq!(*made.deleted.lock().unwrap(), [cwd]);
+    }
+
+    #[tokio::test]
     async fn requests_on_the_stream_are_answered_with_the_same_outcomes() {
         let (sessions, dir) = sessions(fake_host());
         let cwd = workspace(&dir);
@@ -2917,6 +2988,7 @@ mod tests {
     #[derive(Default)]
     struct Made {
         removed: std::sync::Mutex<Vec<String>>,
+        deleted: std::sync::Mutex<Vec<String>>,
     }
 
     impl Worktrees for Made {
@@ -2936,6 +3008,13 @@ mod tests {
                 let made = format!("{cwd}-{}{}", name.replace(' ', "-"), on.replace('/', "-"));
                 std::fs::create_dir(&made).map_err(|e| e.to_string())?;
                 Ok(made)
+            })
+        }
+
+        fn delete<'a>(&'a self, path: &'a str) -> crate::worktrees::Boxed<'a, Result<(), String>> {
+            Box::pin(async move {
+                self.deleted.lock().unwrap().push(path.into());
+                Ok(())
             })
         }
 
