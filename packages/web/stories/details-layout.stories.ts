@@ -30,7 +30,7 @@ const digest: Digest = {
 };
 
 function goal(id: string): Tree {
-  return {
+  const tree: Tree = {
     task: {
       id,
       parent: null,
@@ -49,6 +49,15 @@ function goal(id: string): Tree {
     history: [],
     children: [],
   };
+  const step: Tree = {
+    ...tree,
+    task: { ...tree.task, id: `${id}-step`, parent: id, title: `The step of ${id}` },
+  };
+  const said =
+    id === "0"
+      ? {}
+      : { description: "Keep the old hosts working.", note: "One host is left to check." };
+  return { ...tree, task: { ...tree.task, ...said }, children: [step] };
 }
 
 function fixture(

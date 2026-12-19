@@ -68,6 +68,27 @@ try {
       { own: "none", chevrons: 1 },
       "a task must fold with the panel's chevron, not the browser's triangle",
     );
+    const goals = await page.evaluate(() =>
+      [...document.querySelectorAll(".timeline-tree")].map((tree) => ({
+        tasks: [...tree.querySelectorAll(".timeline-task-title")].map((title) => title.textContent),
+        said: [...tree.querySelectorAll<HTMLElement>(".timeline-goal-facts p")]
+          .filter((line) => line.checkVisibility())
+          .map((line) => line.textContent),
+      })),
+    );
+    assert.deepEqual(
+      goals[0],
+      {
+        tasks: ["The step of 7"],
+        said: ["Keep the old hosts working.", "One host is left to check."],
+      },
+      "a goal must say its purpose and result unopened, and list only its steps",
+    );
+    assert.deepEqual(
+      goals[7],
+      { tasks: ["The step of 0"], said: [] },
+      "a goal with nothing said of it must list only its steps",
+    );
     const spacing = await page.evaluate(() => {
       const part = document.querySelector('[data-component="timeline"]');
       const head = part?.querySelector(".details-part-head");
