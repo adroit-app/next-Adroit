@@ -4,7 +4,7 @@ use std::io;
 
 use serde_json::{Value, json};
 
-const TIMELINE_AT_PROMPT: &str = "Your timeline is empty: if this prompt asks for work you are authorized to do and it takes several steps, record its plan with `timeline_tasks` before you start.";
+const TIMELINE_AT_PROMPT: &str = "Your timeline is empty: if this prompt asks for work you are authorized to do and it takes several steps, record its plan with `timeline_tasks` before you start, and name the session for that work with `rename_session`.";
 
 pub fn remind(acp: &mut Value) {
     fn object(value: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
@@ -37,7 +37,8 @@ pub fn remind(acp: &mut Value) {
 const INSTRUCTIONS: &str = "\
 You run in Adroit, where the user watches every session and can step into any of them. Every session answers to the user.\n\n\
 Before work of several steps, record its plan with `timeline_tasks`, which the user follows in Adroit, and keep it current as you go, in place of a todo list. \
-Read your existing plan with `timeline` when continuing work. Record results and blockers as notes and mark completed steps.\n\n\
+Read your existing plan with `timeline` when continuing work. Record results and blockers as notes and mark completed steps. \
+Each time you update the timeline, check that the session's name still says what the work is now, and give it a new one with `rename_session` when it does not. Keep a name the user gave.\n\n\
 Do your work in this conversation. Open a session with `start_session` for an independent line of work the user will steer, including work in another repository, or when the user asks for one. \
 Give it a first prompt with everything it needs, and tell the user where that work continues. Do not use another session for a step of your own answer that you would wait on. \
 Other sessions may work in the same repository: use `sessions` to discover them before changing shared state, and preserve their work. \
