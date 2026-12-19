@@ -122,6 +122,43 @@ try {
     "a worktree's menu shows without pointing at it",
   );
   await page.screenshot({ path: "dist/shots/tree-terminals.png" });
+
+  await page.goto(`${base}?id=tree--starting-width&viewMode=story&globals=theme:light`);
+  const workspace = page.locator('[data-key="workspace:/Users/me/src/weather-map"]');
+  await workspace.waitFor();
+  const files = page.locator('[data-key="files:/Users/me/src/bookshop"]');
+  const redraw = (part: string) =>
+    page.evaluate(
+      (label) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click(),
+      part,
+    );
+  for (const expected of ["false", "true"]) {
+    await workspace.hover();
+    await page.mouse.down();
+    await redraw(expected === "false" ? "Hide files" : "Show files");
+    await page.mouse.up();
+    assert.equal(
+      await workspace.getAttribute("aria-expanded"),
+      expected,
+      "a press turns the row though the tree changes before it is let go",
+    );
+    assert.equal(
+      await files.count(),
+      expected === "false" ? 0 : 1,
+      "what changed during the press is drawn",
+    );
+  }
+  await workspace.hover();
+  await page.mouse.down();
+  await redraw("Hide files");
+  await page.mouse.move(1000, 600);
+  await page.mouse.up();
+  await files.waitFor({ state: "detached", timeout: 2000 });
+  assert.equal(
+    await workspace.getAttribute("aria-expanded"),
+    "true",
+    "a press let go elsewhere turns nothing",
+  );
   console.log("Opening from the tree checks passed");
 } finally {
   await browser.close();

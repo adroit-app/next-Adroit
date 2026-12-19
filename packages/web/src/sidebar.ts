@@ -150,7 +150,29 @@ export function sidebar(
   for (const part of [panel, inbox]) {
     part.addEventListener("mousedown", pressed);
     part.addEventListener("click", clicked);
+    part.addEventListener("pointerdown", (event) => {
+      if (event.button === 0) hold();
+    });
   }
+  // A browser gives no click for a row replaced between its press and its
+  // release, so what changes meanwhile is drawn once the press is over.
+  let held: AbortController | undefined;
+  let stale = false;
+  const hold = () => {
+    held?.abort();
+    const press = new AbortController();
+    held = press;
+    // The click comes right after the release, and needs the row still.
+    const over = () =>
+      setTimeout(() => {
+        if (held !== press) return;
+        press.abort();
+        held = undefined;
+        if (stale) paint();
+      });
+    for (const end of ["pointerup", "pointercancel"])
+      addEventListener(end, over, { capture: true, signal: press.signal });
+  };
   const turned = new Map<string, boolean>();
   let sessions: readonly Session[] = [];
   let shown: string | undefined;
@@ -187,6 +209,11 @@ export function sidebar(
     place.looks(next);
   };
   const draw = () => {
+    if (held) stale = true;
+    else paint();
+  };
+  const paint = () => {
+    stale = false;
     const listed = list(words, turned);
     const folded = listed[0]?.kind === "environment" && !listed[0].open;
     const made = listed.map((row) =>
@@ -223,7 +250,7 @@ export function sidebar(
   };
   const turn = (key: string, opened: boolean) => {
     turned.set(key, opened);
-    draw();
+    paint();
   };
   return {
     element: panel,
