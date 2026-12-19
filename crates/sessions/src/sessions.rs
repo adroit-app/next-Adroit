@@ -1614,6 +1614,19 @@ pub async fn in_use(dir: impl AsRef<Path>) -> io::Result<bool> {
     }))
 }
 
+/// Whether a session recorded in the folder `dir` runs in `folder` or below.
+pub async fn runs_in(dir: impl AsRef<Path>, folder: impl AsRef<Path>) -> io::Result<bool> {
+    let dir = dir.as_ref();
+    let statuses = match statuses(dir).await {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !dir.exists() => return Ok(false),
+        statuses => statuses?,
+    };
+    Ok(statuses.into_iter().any(|(record, status)| {
+        let session = session(record, status, dir, None, None);
+        session.running && Path::new(&session.cwd).starts_with(folder.as_ref())
+    }))
+}
+
 /// Every session recorded, with what its host tells of itself.
 async fn statuses(dir: &Path) -> io::Result<Vec<(Record, Option<HostStatus>)>> {
     let mut records = Vec::new();

@@ -16,7 +16,7 @@ const settledNow = () => new Promise((resolve) => setTimeout(resolve));
 
 function machine(settled: Settled, ...replies: (TextReply | Error)[]) {
   const does = {
-    read: vi.fn(async () => ({ text: "two", version: "v2" })),
+    read: vi.fn(async () => ({ text: "two", version: "v2", carried: "v1" })),
     write: vi.fn(async () => {
       const reply = replies.shift();
       if (reply instanceof Error) throw reply;
@@ -96,5 +96,73 @@ describe("carrying a copy back", () => {
     carrying.seen([{ ...COPY, saved: "v3" }]);
     await settledNow();
     expect(does.write).toHaveBeenCalledTimes(2);
+  });
+
+  test("what was written but not told of is told again, not written again", async () => {
+    const { does, carrying } = machine("later");
+    does.carried.mockRejectedValueOnce(new Error("the link broke"));
+    carrying.seen([COPY]);
+    await settledNow();
+    expect(does.failed).toHaveBeenCalledOnce();
+
+    carrying.again();
+    await settledNow();
+    expect(does.carried).toHaveBeenCalledTimes(2);
+    expect(does.write).toHaveBeenCalledOnce();
+  });
+
+  test("told late of what was carried, saves of its own are no conflict", async () => {
+    const { does, carrying } = machine("later");
+    carrying.seen([COPY]);
+    await settledNow();
+    does.read.mockResolvedValue({ text: "three", version: "v3", carried: "v2" });
+    carrying.seen([{ ...COPY, saved: "v3" }]);
+    await settledNow();
+    expect(does.write).toHaveBeenLastCalledWith(expect.anything(), "three", {
+      is: "version",
+      version: "v2",
+    });
+
+    does.read.mockResolvedValue({ text: "three", version: "v3", carried: "v3" });
+    carrying.seen([{ ...COPY, carried: "v2", saved: "v3" }]);
+    await settledNow();
+    expect(does.write).toHaveBeenCalledTimes(2);
+  });
+
+  test("a version carried before is carried again once another window undid it", async () => {
+    const { does, carrying } = machine("later");
+    carrying.seen([COPY]);
+    await settledNow();
+    carrying.seen([COPY]);
+    await settledNow();
+    expect(does.write).toHaveBeenCalledTimes(2);
+  });
+
+  test("a save after one not told of is written over that one", async () => {
+    const { does, carrying } = machine("later");
+    does.carried.mockRejectedValueOnce(new Error("the link broke"));
+    carrying.seen([COPY]);
+    await settledNow();
+    does.read.mockResolvedValue({ text: "three", version: "v3", carried: "v1" });
+    carrying.seen([{ ...COPY, saved: "v3" }]);
+    await settledNow();
+    expect(does.write).toHaveBeenLastCalledWith(expect.anything(), "three", {
+      is: "version",
+      version: "v2",
+    });
+  });
+
+  test("one undone after its machine missed it is undone in the file too", async () => {
+    const { does, carrying } = machine("later");
+    does.carried.mockRejectedValueOnce(new Error("the link broke"));
+    carrying.seen([COPY]);
+    await settledNow();
+    does.read.mockResolvedValue({ text: "one", version: "v1", carried: "v1" });
+    carrying.seen([{ ...COPY, saved: "v1" }]);
+    await settledNow();
+    expect(does.write).toHaveBeenLastCalledWith(expect.anything(), "one", {
+      is: "version",
+      version: "v2",
+    });
   });
 });

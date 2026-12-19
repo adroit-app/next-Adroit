@@ -56,6 +56,8 @@ pub fn write_text(path: &Path, text: &str, over: &Over) -> FileReply {
     }
 }
 
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether `text` is in the file now; not when it holds something else than
 /// `over` says.
 fn put(path: &Path, text: &str, over: &Over) -> Result<bool, String> {
@@ -79,6 +81,11 @@ fn put(path: &Path, text: &str, over: &Over) -> Result<bool, String> {
     if !found.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
+    // Held until it is replaced: of two written over one version at once, the
+    // second is to find the first's.
+    let _writing = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if *over != Over::Any {
         let now = version(&std::fs::read(&real).map_err(failed)?);
         // One written twice, as by two windows, is written.
@@ -166,6 +173,35 @@ mod tests {
             write_text(&path, "mine", &over("one")),
             FileReply::Written { .. }
         ));
+    }
+
+    #[test]
+    fn only_one_of_several_written_at_once_over_a_version_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        for round in 0..20 {
+            let before = format!("before {round}");
+            std::fs::write(&path, &before).unwrap();
+            let together = std::sync::Barrier::new(8);
+            let taken: Vec<String> = std::thread::scope(|scope| {
+                let writers: Vec<_> = (0..8)
+                    .map(|one| {
+                        let (path, together, over) = (&path, &together, over(&before));
+                        scope.spawn(move || {
+                            let text = format!("{round} by {one}");
+                            together.wait();
+                            let reply = write_text(path, &text, &over);
+                            matches!(reply, FileReply::Written { .. }).then_some(text)
+                        })
+                    })
+                    .collect();
+                writers
+                    .into_iter()
+                    .filter_map(|writer| writer.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(taken, [std::fs::read_to_string(&path).unwrap()]);
+        }
     }
 
     #[test]

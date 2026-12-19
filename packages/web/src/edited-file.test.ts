@@ -119,3 +119,20 @@ it("tells each view of it what another typed and how a save went", async () => {
     ["two", "saved"],
   ]);
 });
+
+it("keeps what is typed while the disk's is taken, and asks again", async () => {
+  let read: (text: string) => void = () => {};
+  const file = new EditedFile(
+    { read: () => new Promise((done) => (read = done)), write: async () => ({ op: "changed" }) },
+    "/w",
+    "/w/a.md",
+    "old",
+  );
+  file.type("mine");
+  await file.save();
+  const taking = file.reload();
+  file.type("mine, and more");
+  read("theirs");
+  await taking;
+  expect([file.text, file.unsaved, file.standing.at]).toEqual(["mine, and more", true, "changed"]);
+});

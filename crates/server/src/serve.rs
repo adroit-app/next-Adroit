@@ -581,7 +581,7 @@ async fn answer(stream: Stream, served: &Arc<Served>) {
             let name = name.to_string();
             match served.environments.get(id) {
                 Ok((shared, mut open)) => tokio::select! {
-                    () = answer_in(stream, &name, &shared) => {}
+                    () = answer_in(stream, &name, &shared, served) => {}
                     // Dropping the stream cuts it: what it was served with is gone.
                     _ = open.changed() => {}
                 },
@@ -632,9 +632,9 @@ async fn answer_environments(mut stream: Stream, served: &Arc<Served>) {
 }
 
 /// Answers a stream opened in an environment, named `name` there.
-async fn answer_in(stream: Stream, name: &str, shared: &Arc<Shared>) {
+async fn answer_in(stream: Stream, name: &str, shared: &Arc<Shared>, served: &Served) {
     match name {
-        "sessions" => answer_sessions(stream, shared).await,
+        "sessions" => answer_sessions(stream, shared, served).await,
         "profiles" => {
             answer_once(stream, async |asked| {
                 crate::profiles::answer(
@@ -702,7 +702,7 @@ async fn answer_in(stream: Stream, name: &str, shared: &Arc<Shared>) {
 
 /// Answers a `sessions` stream: one request and its answer, or a watch that
 /// sends the list each time it changes until the client ends the stream.
-async fn answer_sessions(mut stream: Stream, shared: &Shared) {
+async fn answer_sessions(mut stream: Stream, shared: &Shared, served: &Served) {
     let sessions = &shared.sessions;
     let Ok(Some(message)) = stream.recv().await else {
         return;
@@ -714,7 +714,14 @@ async fn answer_sessions(mut stream: Stream, shared: &Shared) {
     if !matches!(request, SessionsRequest::Watch { .. }) {
         send(
             &stream,
-            &answer_session_action(request, sessions, &shared.terminals, &shared.changes).await,
+            &answer_session_action(
+                request,
+                sessions,
+                &shared.terminals,
+                &shared.changes,
+                served,
+            )
+            .await,
         )
         .await;
         stream.finish();
@@ -731,6 +738,7 @@ async fn answer_session_action(
     sessions: &Sessions,
     terminals: &Terminals,
     changes: &crate::changes::Changes,
+    served: &Served,
 ) -> SessionsReply {
     let result = match request {
         SessionsRequest::Native { id, cols, rows } => {
@@ -764,17 +772,16 @@ async fn answer_session_action(
                 Err(reason) => Err(reason),
             }
         }
-        SessionsRequest::DeleteWorktree { path } => match terminals.list().await {
-            Ok(listed) if listed.iter().any(|one| one.works_in(&path)) => {
-                Err("a terminal still runs in it; close it first".into())
+        SessionsRequest::DeleteWorktree { path } => {
+            match crate::environments::unused(served, &path).await {
+                Ok(()) => {
+                    return sessions
+                        .answer(SessionsRequest::DeleteWorktree { path })
+                        .await;
+                }
+                Err(reason) => Err(reason),
             }
-            Ok(_) => {
-                return sessions
-                    .answer(SessionsRequest::DeleteWorktree { path })
-                    .await;
-            }
-            Err(reason) => Err(reason),
-        },
+        }
         other => return sessions.answer(other).await,
     };
     result.unwrap_or_else(|reason| SessionsReply::Refused { reason })

@@ -165,11 +165,17 @@ pub(crate) async fn answer(
             rows,
         } => open(copies, extensions, terminals, &editor, file, (cols, rows))
             .await
-            .map(|terminal| EditingReply::Opened { terminal }),
+            .map(|terminal| EditingReply::Opened {
+                terminal: Box::new(terminal),
+            }),
         EditingRequest::Watch => Ok(copies.listed(terminals).await),
         EditingRequest::Read { terminal } => copies.of(&terminal).and_then(|(folder, record)| {
             match adroit_files::read_text(&held(&folder, &record)) {
-                FileReply::Text { text, version } => Ok(EditingReply::Text { text, version }),
+                FileReply::Text { text, version } => Ok(EditingReply::Text {
+                    text,
+                    version,
+                    carried: record.carried,
+                }),
                 FileReply::Refused { reason } => Err(reason),
                 _ => unreachable!("a read gives the text or refuses"),
             }

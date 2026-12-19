@@ -43,7 +43,7 @@ export type EditingReply =
   | { op: "editors"; editors: Editor[] }
   | { op: "opened"; terminal: Terminal }
   | { op: "copies"; copies: Copy[] }
-  | { op: "text"; text: string; version: string }
+  | { op: "text"; text: string; version: string; carried: string }
   | { op: "done" }
   | { op: "refused"; reason: string };
 

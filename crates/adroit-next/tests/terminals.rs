@@ -823,10 +823,16 @@ async fn another_machine_s_file_is_edited_in_a_copy_kept_until_it_is_carried_bac
     let read = EditingRequest::Read {
         terminal: terminal.id.clone(),
     };
-    let EditingReply::Text { text, version } = edit(&connection, read).await else {
+    let EditingReply::Text {
+        text,
+        version,
+        carried,
+    } = edit(&connection, read).await
+    else {
         panic!("expected the text");
     };
     assert_eq!((text.as_str(), &version), ("two", &after[0].saved));
+    assert_eq!(carried, after[0].carried);
     let carried = EditingRequest::Carried {
         terminal: terminal.id,
         version,

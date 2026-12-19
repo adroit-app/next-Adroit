@@ -58,7 +58,7 @@ pub enum EditingReply {
         editors: Vec<Editor>,
     },
     Opened {
-        terminal: Terminal,
+        terminal: Box<Terminal>,
     },
     Copies {
         copies: Vec<Copy>,
@@ -66,6 +66,8 @@ pub enum EditingReply {
     Text {
         text: String,
         version: String,
+        /// The version last carried to the file.
+        carried: String,
     },
     Done,
     /// The request was not carried out, and why, in words for the user.

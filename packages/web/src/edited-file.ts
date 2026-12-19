@@ -104,8 +104,11 @@ export class EditedFile {
   /** Takes what is on the disk in place of what was typed. */
   async reload(): Promise<void> {
     if (this.#path === undefined) return;
+    const given = this.#text;
     try {
       const text = await this.#files.read(this.#path);
+      // Typed in meanwhile, it is asked of again rather than lost.
+      if (this.#text !== given) return;
       this.#disk = text;
       this.#text = text;
       this.#stands({ at: "saved" });
