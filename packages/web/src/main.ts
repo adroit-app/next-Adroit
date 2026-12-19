@@ -1108,14 +1108,19 @@ async function main(): Promise<void> {
       void forgetSession(
         (request) => link.ask<SessionsReply>("sessions", request),
         session.id,
-      ).then((refused) => {
-        if (refused !== undefined) {
-          status.failed("The session was not forgotten", refused);
+      ).then((answer) => {
+        if ("refused" in answer) {
+          status.failed("The session was not forgotten", answer.refused);
           return;
         }
-        void conversationCache.remove(place.key, session.id);
+        for (const id of answer.forgotten) void conversationCache.remove(place.key, id);
         contents.prune(
-          (one) => !(one.kind === "session" && one.machine === place.key && one.id === session.id),
+          (one) =>
+            !(
+              one.kind === "session" &&
+              one.machine === place.key &&
+              answer.forgotten.includes(one.id)
+            ),
         );
       });
     });

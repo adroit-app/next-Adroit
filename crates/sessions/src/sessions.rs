@@ -347,7 +347,7 @@ impl Sessions {
                 Err(reason) => SessionsReply::Refused { reason },
             },
             SessionsRequest::Forget { id } => match self.forget_ended(&id).await {
-                Ok(id) => SessionsReply::Forgotten { id },
+                Ok((id, earlier)) => SessionsReply::Forgotten { id, earlier },
                 Err(reason) => SessionsReply::Refused { reason },
             },
             SessionsRequest::HideFolder { path } => match crate::folders::hide(&self.dir, &path) {
@@ -1434,8 +1434,9 @@ impl Sessions {
 
     /// Forgets the session `id` as a sweep would, without waiting for it to
     /// lie idle: only once it has ended. Those its conversation went on from
-    /// go with it, as the list would show the last of them in its place.
-    async fn forget_ended(&self, id: &str) -> Result<String, String> {
+    /// go with it, as the list would show the last of them in its place; their
+    /// ids follow its own.
+    async fn forget_ended(&self, id: &str) -> Result<(String, Vec<String>), String> {
         let resolved = self.resolve(id)?;
         let mut statuses = self.statuses().await.map_err(|error| error.to_string())?;
         let at = statuses
@@ -1446,6 +1447,7 @@ impl Sessions {
         self.forgettable(&record, status.as_ref())?;
         let codes = crate::codes::by_session(&self.dir).map_err(|error| error.to_string())?;
         let code = codes.get(&record.id);
+        let mut gone_with_it = Vec::new();
         for (earlier, status) in &statuses {
             if code.is_some()
                 && codes.get(&earlier.id) == code
@@ -1454,11 +1456,12 @@ impl Sessions {
             {
                 self.remember(earlier);
                 self.forget(&earlier.id);
+                gone_with_it.push(earlier.id.clone());
             }
         }
         self.remember(&record);
         self.forget(&record.id);
-        Ok(record.id)
+        Ok((record.id, gone_with_it))
     }
 
     /// Why the session of `record` cannot be forgotten yet, when it cannot.
@@ -2804,7 +2807,8 @@ mod tests {
             crate::codes::assign(&sessions.dir, id, from).unwrap();
         }
 
-        sessions.forget_ended("a2").await.unwrap();
+        let forgotten = sessions.forget_ended("a2").await.unwrap();
+        assert_eq!(forgotten, ("a2".into(), vec!["a1".into()]));
 
         let left: Vec<_> = sessions
             .list()
@@ -2830,7 +2834,13 @@ mod tests {
         let reply = sessions
             .answer(SessionsRequest::Forget { id: "old".into() })
             .await;
-        assert_eq!(reply, SessionsReply::Forgotten { id: "old".into() });
+        assert_eq!(
+            reply,
+            SessionsReply::Forgotten {
+                id: "old".into(),
+                earlier: vec![]
+            }
+        );
 
         let SessionsReply::Sessions {
             sessions: listed,

@@ -77,7 +77,7 @@ export type SessionsReply =
   | { op: "folder_hidden"; path: string }
   | { op: "started"; session: Session }
   | { op: "stopped"; id: string }
-  | { op: "forgotten"; id: string }
+  | { op: "forgotten"; id: string; earlier?: string[] }
   | { op: "renamed"; session: Session }
   | { op: "seen"; id: string }
   | { op: "agents"; agents: string[]; labels?: Record<string, string> }

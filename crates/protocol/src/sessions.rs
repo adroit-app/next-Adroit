@@ -215,6 +215,9 @@ pub enum SessionsReply {
     },
     Forgotten {
         id: String,
+        /// The ended sessions its conversation went on from, forgotten with it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        earlier: Vec<String>,
     },
     Renamed {
         session: Session,
@@ -526,7 +529,10 @@ mod tests {
             json!({"op": "forget", "id": "s1"}),
         );
         round_trip_reply(
-            SessionsReply::Forgotten { id: "s1".into() },
+            SessionsReply::Forgotten {
+                id: "s1".into(),
+                earlier: vec![],
+            },
             json!({"op": "forgotten", "id": "s1"}),
         );
     }
