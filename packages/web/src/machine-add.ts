@@ -42,6 +42,17 @@ export function dialog(title: string, ...body: Array<Node | string>): HTMLDialog
   return shown;
 }
 
+/** A field of a dialog under its `label`, with what there is to know of it below. */
+function dialogField(label: string, input: HTMLInputElement, hint?: string): HTMLElement {
+  return element(
+    "label",
+    { className: "dialog-field" },
+    element("span", { className: "dialog-label" }, label),
+    input,
+    ...(hint === undefined ? [] : [element("span", { className: "dialog-hint" }, hint)]),
+  );
+}
+
 function addDialog(adding: MachineAdding): void {
   const address = element("input", {
     type: "text",
@@ -50,18 +61,13 @@ function addDialog(adding: MachineAdding): void {
     autofocus: true,
     spellcheck: false,
   });
-  const told = element("div", { className: "view-body" });
+  const told = element("div", { className: "dialog-told" });
   const go = element("button", { type: "submit", className: "view-action" }, "Pair");
   const cancel = element("button", { type: "button", className: "view-close" }, "Cancel");
   const form = element(
     "form",
-    { method: "dialog" },
-    element(
-      "label",
-      { className: "view-body dialog-field" },
-      "The address of the machine's page, which it serves over HTTPS:",
-      address,
-    ),
+    { method: "dialog", className: "dialog-form" },
+    dialogField("Address", address, "Of the machine's page, which it serves over HTTPS."),
     told,
     element("div", { className: "view-buttons" }, go, cancel),
   );
@@ -129,19 +135,14 @@ export function environmentDialog(
     placeholder: "work",
     spellcheck: false,
   });
-  const told = element("div", { className: "view-body" });
+  const told = element("div", { className: "dialog-told" });
   const go = element("button", { type: "submit", className: "view-action" }, "Add");
   const cancel = element("button", { type: "button", className: "view-close" }, "Cancel");
   const form = element(
     "form",
-    { method: "dialog" },
-    element("label", { className: "view-body dialog-field" }, "What it is called:", name),
-    element(
-      "label",
-      { className: "view-body dialog-field" },
-      "Its id, which names its settings' folder and never changes:",
-      id,
-    ),
+    { method: "dialog", className: "dialog-form" },
+    dialogField("Name", name),
+    dialogField("ID", id, "Names the folder of its settings, and cannot be changed later."),
     told,
     element("div", { className: "view-buttons" }, go, cancel),
   );
@@ -204,8 +205,8 @@ export function renameDialog(name: string, renamed: (name: string) => void): voi
   const cancel = element("button", { type: "button", className: "view-close" }, "Cancel");
   const form = element(
     "form",
-    { method: "dialog" },
-    element("label", { className: "view-body dialog-field" }, "What this window calls it:", field),
+    { method: "dialog", className: "dialog-form" },
+    dialogField("Name", field, "What this window calls it."),
     element("div", { className: "view-buttons" }, go, cancel),
   );
   const shown = dialog(`Rename ${name}`, form);
